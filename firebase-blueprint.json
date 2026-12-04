@@ -1,0 +1,331 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account with role-based access control (customer, delivery_partner, admin).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128,
+          "description": "Firebase UID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "User display name."
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "User verified email address."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["customer", "delivery_partner", "admin"],
+          "description": "RBAC role."
+        },
+        "vehicleLabel": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional vehicle label for delivery partners."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "email", "role", "createdAt", "updatedAt"]
+    },
+    "SavedAddress": {
+      "title": "SavedAddress",
+      "description": "Saved delivery address with flat, floor, landmark, receiver contact, and delivery instructions owned by a single authenticated user.",
+      "type": "object",
+      "properties": {
+        "addressId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "userId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "label": { "type": "string", "enum": ["Home", "Work", "Friends & Family", "Other"] },
+        "customLabel": { "type": "string", "maxLength": 40 },
+        "houseFlatNo": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "floor": { "type": "string", "maxLength": 40 },
+        "apartmentRoadArea": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "landmark": { "type": "string", "maxLength": 120 },
+        "formattedAddress": { "type": "string", "minLength": 5, "maxLength": 220 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "receiverName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "receiverPhone": { "type": "string", "minLength": 7, "maxLength": 20 },
+        "deliveryInstructions": { "type": "string", "maxLength": 200 },
+        "isDefault": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "addressId", "userId", "label", "customLabel", "houseFlatNo",
+        "floor", "apartmentRoadArea", "landmark", "formattedAddress",
+        "lat", "lng", "receiverName", "receiverPhone",
+        "deliveryInstructions", "isDefault", "createdAt", "updatedAt"
+      ]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Tobacco delivery order with assigned delivery partner, progress states, doorstep PIN, and proof-of-delivery metadata.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "userId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "customer_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "delivery_partner_id": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "receiverPhone": { "type": "string", "minLength": 7, "maxLength": 20 },
+        "addressLabel": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "houseFlatNo": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "floor": { "type": "string", "maxLength": 40 },
+        "landmark": { "type": "string", "maxLength": 120 },
+        "deliveryAddress": { "type": "string", "minLength": 5, "maxLength": 260 },
+        "deliveryInstructions": { "type": "string", "maxLength": 200 },
+        "destinationLat": { "type": "number" },
+        "destinationLng": { "type": "number" },
+        "originLat": { "type": "number" },
+        "originLng": { "type": "number" },
+        "courierLat": { "type": "number" },
+        "courierLng": { "type": "number" },
+        "courierName": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "courierVehicle": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "itemsSummary": { "type": "string", "minLength": 2, "maxLength": 300 },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "deliveryFee": { "type": "number" },
+        "exciseTax": { "type": "number" },
+        "total": { "type": "number" },
+        "total_amount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["card", "cash_on_delivery", "upi_instant"] },
+        "deliveryPin": { "type": "string", "pattern": "^\\d{4}$", "maxLength": 4 },
+        "status": {
+          "type": "string",
+          "enum": ["confirmed", "processing", "out_for_delivery", "delivered", "cancelled", "packing", "dispatched", "en_route", "arriving"]
+        },
+        "progressPct": { "type": "number" },
+        "etaMinutes": { "type": "number" },
+        "reached_location": { "type": "boolean" },
+        "proof_image_url": { "type": "string" },
+        "proof_uploaded_at": { "type": ["string", "null"], "format": "date-time" },
+        "delivered_at": { "type": ["string", "null"], "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orderId", "userId", "customer_id", "delivery_partner_id",
+        "customerName", "receiverPhone", "addressLabel", "houseFlatNo", "floor",
+        "landmark", "deliveryAddress", "deliveryInstructions",
+        "destinationLat", "destinationLng", "originLat", "originLng",
+        "courierLat", "courierLng", "courierName", "courierVehicle",
+        "itemsSummary", "items", "subtotal", "deliveryFee", "exciseTax",
+        "total", "total_amount", "paymentMethod", "deliveryPin",
+        "status", "progressPct", "etaMinutes", "reached_location",
+        "proof_image_url", "createdAt", "updatedAt"
+      ]
+    },
+    "OrderItem": {
+      "title": "OrderItem",
+      "description": "Normalized line item linked to an order.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "order_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "customer_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "product_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "product_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "quantity": { "type": "number" },
+        "unit_price": { "type": "number" }
+      },
+      "required": ["id", "order_id", "customer_id", "product_id", "product_name", "quantity", "unit_price"]
+    },
+    "DeliveryProof": {
+      "title": "DeliveryProof",
+      "description": "Photo proof uploaded by the assigned delivery partner before marking an order delivered.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "order_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "customer_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "delivery_partner_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "image_url": { "type": "string", "minLength": 10, "maxLength": 450000 },
+        "uploaded_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "order_id", "customer_id", "delivery_partner_id", "image_url", "uploaded_at"]
+    },
+    "InventoryItem": {
+      "title": "InventoryItem",
+      "description": "Live hub stock availability count for a catalog cigarette SKU.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "stockCount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "stockCount", "updatedAt"]
+    },
+    "DeliveryMessage": {
+      "title": "DeliveryMessage",
+      "description": "One-way delivery status message sent by delivery partner or system, viewed read-only by customer and admin.",
+      "type": "object",
+      "properties": {
+        "messageId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "orderId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "userId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "customer_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "delivery_partner_id": { "type": "string", "maxLength": 128 },
+        "sender_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "senderRole": { "type": "string", "enum": ["delivery_partner", "system"] },
+        "sender_role": { "type": "string", "enum": ["delivery_partner", "system"] },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "messageId", "orderId", "userId", "customer_id",
+        "delivery_partner_id", "sender_id", "senderRole", "sender_role",
+        "senderName", "body", "message", "createdAt"
+      ]
+    },
+    "AdminNote": {
+      "title": "AdminNote",
+      "description": "Private administrator-only internal note attached to an order.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "note": { "type": "string", "maxLength": 2000 },
+        "updatedByUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "updatedByEmail": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "note", "updatedByUid", "updatedByEmail", "updatedAt"]
+    },
+    "AdminLog": {
+      "title": "AdminLog",
+      "description": "Immutable administrator security and operational audit log entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "event": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "role": { "type": "string", "maxLength": 40 },
+        "outcome": { "type": "string", "enum": ["SUCCESS", "DENIED", "RATE_LIMITED"] },
+        "detail": { "type": "string", "maxLength": 500 },
+        "timestamp": { "type": "number" }
+      },
+      "required": ["id", "event", "actorUid", "actorEmail", "role", "outcome", "detail", "timestamp"]
+    },
+    "CatalogProduct": {
+      "title": "CatalogProduct",
+      "description": "Storefront cigarette product SKU managed exclusively by the administrator.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "brandName": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "brandLine": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "brandGroup": { "type": "string", "enum": ["Marlboro"] },
+        "category": { "type": "string", "enum": ["Full Bold", "Menthol & Burst", "Clove & Kretek", "Slims"] },
+        "packSize": { "type": "string", "minLength": 2, "maxLength": 30 },
+        "strengthLabel": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "nicotineMg": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "tarMg": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "price": { "type": "number" },
+        "imageUrl": { "type": "string", "maxLength": 500 },
+        "accentTone": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$", "maxLength": 7 },
+        "description": { "type": "string", "minLength": 4, "maxLength": 400 },
+        "tastingNotes": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "tag": { "type": "string", "maxLength": 40 },
+        "stockCount": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "name", "brandName", "brandLine", "brandGroup", "category",
+        "packSize", "strengthLabel", "nicotineMg", "tarMg", "price",
+        "accentTone", "description", "tastingNotes", "stockCount", "isActive", "updatedAt"
+      ]
+    },
+    "SiteMessagingConfig": {
+      "title": "SiteMessagingConfig",
+      "description": "Administrator-controlled settings and predefined templates for the one-sided texting system and site-wide customer notices.",
+      "type": "object",
+      "properties": {
+        "configId": { "type": "string", "enum": ["messaging"] },
+        "messagingEnabled": { "type": "boolean" },
+        "allowPartnerCustomText": { "type": "boolean" },
+        "panelTitle": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "customerReadOnlyNotice": { "type": "string", "minLength": 4, "maxLength": 240 },
+        "predefinedMessages": { "type": "array" },
+        "broadcastEnabled": { "type": "boolean" },
+        "broadcastTitle": { "type": "string", "maxLength": 80 },
+        "broadcastBody": { "type": "string", "maxLength": 320 },
+        "broadcastSenderLabel": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "updatedByUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "configId", "messagingEnabled", "allowPartnerCustomText", "panelTitle",
+        "customerReadOnlyNotice", "predefinedMessages", "broadcastEnabled",
+        "broadcastTitle", "broadcastBody", "broadcastSenderLabel", "updatedByUid", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Role-based user profiles."
+    },
+    "/addresses/{addressId}": {
+      "schema": { "$ref": "#/entities/SavedAddress" },
+      "description": "User-saved delivery addresses."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer orders with delivery tracking and proof metadata."
+    },
+    "/orders/{orderId}/orderItems/{itemId}": {
+      "schema": { "$ref": "#/entities/OrderItem" },
+      "description": "Normalized order line items."
+    },
+    "/orders/{orderId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/DeliveryMessage" },
+      "description": "One-way delivery chat updates."
+    },
+    "/deliveryProofs/{orderId}": {
+      "schema": { "$ref": "#/entities/DeliveryProof" },
+      "description": "Proof of delivery photographs uploaded by assigned delivery partners."
+    },
+    "/inventory/{productId}": {
+      "schema": { "$ref": "#/entities/InventoryItem" },
+      "description": "Public hub stock count per cigarette SKU."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/CatalogProduct" },
+      "description": "Administrator-managed storefront product catalog and overrides."
+    },
+    "/siteConfig/{configId}": {
+      "schema": { "$ref": "#/entities/SiteMessagingConfig" },
+      "description": "Administrator-managed one-sided texting system rules, templates, and site notices."
+    },
+    "/adminNotes/{orderId}": {
+      "schema": { "$ref": "#/entities/AdminNote" },
+      "description": "Private administrator-only order notes."
+    },
+    "/adminLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminLog" },
+      "description": "Immutable administrator action audit logs."
+    }
+  }
+}

@@ -1,0 +1,143 @@
+import type { Product } from '../types/talbhi';
+
+export const HERO_BANNER_IMAGE = '/src/assets/images/hero_talbhi_collection_1795953270227.jpg';
+
+export const DISPATCH_HUB = {
+  name: 'TALBHI Mumbai Humidor Hub',
+  address: '14th Road, Khar West, Mumbai, Maharashtra 400052',
+  lat: 19.0706,
+  lng: 72.8338,
+};
+
+export const DEFAULT_DESTINATION = {
+  address: 'Linking Road, Bandra West, Mumbai, Maharashtra 400050',
+  lat: 19.0607,
+  lng: 72.8362,
+};
+
+export const COURIER_ROSTER = [
+  { name: 'Rohan Deshmukh', vehicle: 'Talbhi EV Scooter · MH-02-TB-4812' },
+  { name: 'Arjun Nair', vehicle: 'Talbhi Express Bike · MH-01-TB-2094' },
+  { name: 'Vikram Kulkarni', vehicle: 'Talbhi EV Scooter · MH-03-TB-7731' },
+];
+
+export const TALBHI_CATALOG: Product[] = [
+  {
+    id: 'pmi-marlboro-red',
+    name: 'Marlboro Red',
+    brandName: 'Marlboro',
+    brandLine: 'Godfrey Phillips · PMI',
+    brandGroup: 'Marlboro',
+    category: 'Full Bold',
+    packSize: '20 Sticks',
+    strengthLabel: 'Full Flavor',
+    nicotineMg: '0.9 mg',
+    tarMg: '10 mg',
+    price: 360,
+    imageUrl: '/src/assets/images/pack_obsidian_bold_1795953270303.jpg',
+    accentTone: '#991B1B',
+    tag: 'Iconic Bold',
+    description:
+      'Globally renowned full-bodied American blend distributed across India with rich roasted tobacco character.',
+    tastingNotes: 'Robust burley · Toasted spice · Rich body',
+    stockCount: 22,
+  },
+  {
+    id: 'pmi-marlboro-advance',
+    name: 'Marlboro Advance',
+    brandName: 'Marlboro',
+    brandLine: 'Godfrey Phillips · PMI',
+    brandGroup: 'Marlboro',
+    category: 'Full Bold',
+    packSize: '20 Sticks',
+    strengthLabel: 'Balanced Rich',
+    nicotineMg: '0.8 mg',
+    tarMg: '9 mg',
+    price: 360,
+    accentTone: '#1F2937',
+    tag: 'Firm Filter',
+    description:
+      'India-favourite charcoal-filtered Advance edition pairing Marlboro strength with a cleaner, structured draw.',
+    tastingNotes: 'Dark roast · Charcoal smooth · Bold finish',
+    stockCount: 19,
+  },
+  {
+    id: 'pmi-marlboro-double-burst',
+    name: 'Marlboro Double Burst',
+    brandName: 'Marlboro',
+    brandLine: 'Godfrey Phillips · PMI',
+    brandGroup: 'Marlboro',
+    category: 'Menthol & Burst',
+    packSize: '20 Sticks',
+    strengthLabel: 'Twin Capsule',
+    nicotineMg: '0.6 mg',
+    tarMg: '8 mg',
+    price: 380,
+    imageUrl: '/src/assets/images/pack_arctic_menthol_1795953269788.jpg',
+    accentTone: '#0D9488',
+    tag: 'Vista / Dual Cap',
+    description:
+      'Dual-capsule Marlboro edition featuring both cooling ice mint and citrus-berry burst beads in the filter.',
+    tastingNotes: 'Ice mint · Crisp berry · Smooth Virginia',
+    stockCount: 21,
+  },
+  {
+    id: 'pmi-marlboro-clove-mix',
+    name: 'Marlboro Clove Mix',
+    brandName: 'Marlboro',
+    brandLine: 'Godfrey Phillips · PMI',
+    brandGroup: 'Marlboro',
+    category: 'Clove & Kretek',
+    packSize: '20 Sticks',
+    strengthLabel: 'Aromatic Clove',
+    nicotineMg: '0.8 mg',
+    tarMg: '10 mg',
+    price: 370,
+    imageUrl: '/src/assets/images/pack_clove_spice_1795953269751.jpg',
+    accentTone: '#7C2D12',
+    tag: 'Spiced Blend',
+    description:
+      'Marlboro toasted tobacco layered with warm Indian clove spice and a slightly sweetened filter tip.',
+    tastingNotes: 'Crushed clove · Sweet nutmeg · Warm roast',
+    stockCount: 3,
+  },
+  {
+    id: 'pmi-marlboro-advance-compact',
+    name: 'Marlboro Advance Compact',
+    brandName: 'Marlboro',
+    brandLine: 'Godfrey Phillips · PMI',
+    brandGroup: 'Marlboro',
+    category: 'Full Bold',
+    packSize: '10 Sticks',
+    strengthLabel: 'Compact 10s',
+    nicotineMg: '0.7 mg',
+    tarMg: '8 mg',
+    price: 150,
+    accentTone: '#374151',
+    tag: 'Pocket Pack',
+    description:
+      'Ultra-popular 10-stick pocket pack of Marlboro Advance engineered for shorter breaks without losing richness.',
+    tastingNotes: 'Roasted leaf · Compact filter · Crisp finish',
+    stockCount: 36,
+  },
+  {
+    id: 'pmi-marlboro-fine-touch',
+    name: 'Marlboro Fine Touch',
+    brandName: 'Marlboro',
+    brandLine: 'Godfrey Phillips · PMI',
+    brandGroup: 'Marlboro',
+    category: 'Slims',
+    packSize: '10 Sticks',
+    strengthLabel: 'Demi Slim 10s',
+    nicotineMg: '0.5 mg',
+    tarMg: '6 mg',
+    price: 195,
+    imageUrl: '/src/assets/images/pack_silver_slim_1795953270860.jpg',
+    accentTone: '#1E40AF',
+    tag: 'Fine Touch',
+    description:
+      'Slim-diameter 10-stick Marlboro Fine Touch offering low-odour paper and an airy, refined pull.',
+    tastingNotes: 'Velvet leaf · Mild cocoa · Clean aftertaste',
+    stockCount: 15,
+  },
+];

@@ -1,0 +1,6 @@
+{
+  "summary": "Implementation plan for adding a dedicated Admin Sign-In option to the unified TALBHI sign-in page, strictly gated by Firebase Custom Claims (admin=true) and routing verified administrators to the Operations Dashboard (/admin).",
+  "updatedAt": "2026-12-04T20:42:38.360716157Z",
+  "requestFeedback": true,
+  "userFacing": true
+}

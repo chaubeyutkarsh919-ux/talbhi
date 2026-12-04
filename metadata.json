@@ -1,0 +1,8 @@
+{
+  "name": "TALBHI",
+  "description": "TALBHI — Licensed tobacco delivery app with secure 21+ age verification and real-time courier tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

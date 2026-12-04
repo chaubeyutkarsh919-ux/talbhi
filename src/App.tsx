@@ -1,0 +1,1354 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { APIProvider } from '@vis.gl/react-google-maps';
+import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import {
+  collection,
+  doc,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import {
+  Bike,
+  Home,
+  LogIn,
+  LogOut,
+  MapPin,
+  Package,
+  ShieldCheck,
+  ShoppingBag,
+  SlidersHorizontal,
+  Store,
+} from 'lucide-react';
+import {
+  adminGoogleProvider,
+  auth,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  OperationType,
+} from './lib/firebase';
+import { toMillis } from './lib/orderStatus';
+import { TALBHI_CATALOG } from './data/catalog';
+import { DEFAULT_SITE_MESSAGING_CONFIG, mergeCatalogProducts } from './lib/siteConfig';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { CustomerLoginPage, type LoginPageMode } from './components/CustomerLoginPage';
+import { CatalogView } from './components/CatalogView';
+import { AddressBookView } from './components/AddressBookView';
+import { AddressFormModal } from './components/AddressFormModal';
+import { LiveTrackingView } from './components/LiveTrackingView';
+import { OrdersHistoryView } from './components/OrdersHistoryView';
+import { DeliveryPartnerDashboard } from './components/DeliveryPartnerDashboard';
+import { AdminDashboard } from './components/AdminDashboard';
+import { SiteControlAdminDashboard } from './components/SiteControlAdminDashboard';
+import { AdminAuthGate } from './components/AdminAuthGate';
+import { ProductDetailSheet } from './components/ProductDetailSheet';
+import { CartDrawer } from './components/CartDrawer';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { ThemeSwitcher } from './components/ThemeSwitcher';
+import { SoapFloodRim } from './components/SoapFloodRim';
+import { useThemePreference } from './hooks/useThemePreference';
+import {
+  fetchAdminSessionStatus,
+  logoutBackendSessions,
+  refreshFirebaseIdTokenClaims,
+  syncBackendUserSession,
+  type AdminSessionStatus,
+} from './lib/adminAuthClient';
+import {
+  defaultPathForRole,
+  defaultViewForRole,
+  isAuthorizedAdminEmail,
+  resolveUserRoleFromClaims,
+  type CustomRoleClaims,
+} from './lib/roleAuth';
+import { syncUserToRtdb } from './lib/rtdbSync';
+import type {
+  AppView,
+  CartItem,
+  DeliveryProofRecord,
+  InventoryRecord,
+  OrderRecord,
+  Product,
+  SavedAddress,
+  SiteMessagingConfig,
+  UserProfile,
+  UserRole,
+} from './types/talbhi';
+
+const GOOGLE_MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
+
+const ROLE_LABELS: Record<UserRole, string> = {
+  customer: 'Customer',
+  delivery_partner: 'Delivery Partner',
+  admin: 'Administrator',
+};
+
+function viewFromPathname(pathname: string): AppView {
+  const clean = pathname.replace(/\/+$/, '') || '/';
+  if (clean === '/admin/studio' || clean === '/site-admin') return 'admin_studio';
+  if (clean === '/admin' || clean.startsWith('/admin/')) return 'admin';
+  if (clean === '/delivery' || clean.startsWith('/delivery/') || clean === '/partner') {
+    return 'partner';
+  }
+  if (clean === '/orders') return 'orders';
+  if (clean === '/tracking') return 'tracking';
+  if (clean === '/addresses') return 'addresses';
+  if (clean === '/customer' || clean.startsWith('/customer/')) return 'catalog';
+  return 'catalog';
+}
+
+function pathnameForView(view: AppView): string {
+  switch (view) {
+    case 'admin_studio':
+      return '/admin/studio';
+    case 'admin':
+      return '/admin';
+    case 'partner':
+      return '/delivery';
+    case 'orders':
+      return '/orders';
+    case 'tracking':
+      return '/tracking';
+    case 'addresses':
+      return '/addresses';
+    default:
+      return '/customer';
+  }
+}
+
+function TalbhiShell() {
+  const {
+    preference: themePreference,
+    resolvedTheme,
+    visualTheme,
+    isTransitioning: isThemeTransitioning,
+    floodState,
+    setPreference: setThemePreference,
+  } = useThemePreference();
+
+  const [activeView, setActiveView] = useState<AppView>(() =>
+    viewFromPathname(typeof window !== 'undefined' ? window.location.pathname : '/')
+  );
+  const [user, setUser] = useState<User | null>(null);
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [claimsReady, setClaimsReady] = useState(false);
+  const [tokenClaims, setTokenClaims] = useState<CustomRoleClaims>({
+    admin: false,
+    deliveryPartner: false,
+  });
+  const [guestMode, setGuestMode] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
+  const [loginMode, setLoginMode] = useState<LoginPageMode>(() => {
+    if (typeof window !== 'undefined') {
+      const clean = window.location.pathname.replace(/\/+$/, '');
+      if (clean === '/admin' || clean === '/admin/studio' || clean === '/site-admin') {
+        return 'admin';
+      }
+    }
+    return 'standard';
+  });
+  const [adminSessionStatus, setAdminSessionStatus] = useState<AdminSessionStatus | null>(null);
+  const pendingLoginRedirectRef = useRef(false);
+  const pendingLoginIntentRef = useRef<LoginPageMode>('standard');
+  const lastClaimRefreshRef = useRef(0);
+
+  const [addresses, setAddresses] = useState<SavedAddress[]>([]);
+  const [activeAddressId, setActiveAddressId] = useState<string | null>(null);
+  const [addressModalOpen, setAddressModalOpen] = useState(false);
+  const [editingAddress, setEditingAddress] = useState<SavedAddress | null>(null);
+
+  const [inventoryById, setInventoryById] = useState<Record<string, number>>({});
+  const [firestoreProducts, setFirestoreProducts] = useState<Product[]>([]);
+  const [messagingConfig, setMessagingConfig] = useState<SiteMessagingConfig>(
+    DEFAULT_SITE_MESSAGING_CONFIG
+  );
+  const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [partnerOrders, setPartnerOrders] = useState<OrderRecord[]>([]);
+  const [adminOrders, setAdminOrders] = useState<OrderRecord[]>([]);
+  const [adminUsers, setAdminUsers] = useState<UserProfile[]>([]);
+  const [adminProofs, setAdminProofs] = useState<DeliveryProofRecord[]>([]);
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+
+  const [cart, setCart] = useState<CartItem[]>([]);
+  const [cartOpen, setCartOpen] = useState(false);
+  const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
+  const [quotaExceeded, setQuotaExceeded] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  // Trusted role derived strictly from verified Firebase ID Token Custom Claims
+  const activeRole: UserRole = tokenClaims.admin
+    ? 'admin'
+    : tokenClaims.deliveryPartner
+      ? 'delivery_partner'
+      : 'customer';
+  const isAdminClaimVerified = Boolean(authReady && claimsReady && user && tokenClaims.admin);
+  const requiresAdminMfa = Boolean(
+    isAdminClaimVerified &&
+      adminSessionStatus?.mfaEnabled &&
+      !adminSessionStatus?.adminSessionActive
+  );
+  const isServerAdminVerified = Boolean(isAdminClaimVerified && !requiresAdminMfa);
+
+  const navigateToView = (nextView: AppView, replace = false) => {
+    if ((nextView === 'admin' || nextView === 'admin_studio') && !tokenClaims.admin) {
+      return;
+    }
+    if (nextView === 'partner' && !tokenClaims.deliveryPartner) {
+      return;
+    }
+    setActiveView(nextView);
+    if (typeof window !== 'undefined') {
+      const targetPath = pathnameForView(nextView);
+      if (window.location.pathname !== targetPath) {
+        if (replace) {
+          window.history.replaceState({ view: nextView }, '', targetPath);
+        } else {
+          window.history.pushState({ view: nextView }, '', targetPath);
+        }
+      }
+    }
+  };
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setActiveView(viewFromPathname(window.location.pathname));
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  useEffect(() => {
+    const handleQuotaEvent = () => setQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', handleQuotaEvent);
+    return () => window.removeEventListener('gmp-quota-exceeded', handleQuotaEvent);
+  }, []);
+
+  const refreshBackendAuthState = async (firebaseUser: User | null) => {
+    if (!firebaseUser) {
+      try {
+        const status = await fetchAdminSessionStatus();
+        setAdminSessionStatus(status);
+      } catch {
+        setAdminSessionStatus(null);
+      }
+      return;
+    }
+
+    try {
+      const sessionRes = await syncBackendUserSession();
+      if (sessionRes.claimsSynced) {
+        await firebaseUser.getIdToken(true);
+      }
+    } catch {
+      // Backend will reject protected requests with 401/403 if token sync fails
+    }
+
+    try {
+      const status = await fetchAdminSessionStatus();
+      setAdminSessionStatus(status);
+    } catch {
+      setAdminSessionStatus(null);
+    }
+  };
+
+  useEffect(() => {
+    let mounted = true;
+    const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (!mounted) return;
+      setUser(firebaseUser);
+      setAuthReady(true);
+
+      if (firebaseUser) {
+        setGuestMode(false);
+        setClaimsReady(false);
+        const forceRefresh = pendingLoginRedirectRef.current;
+        const loginIntent = pendingLoginIntentRef.current;
+        try {
+          const resolved = await resolveUserRoleFromClaims(firebaseUser, forceRefresh);
+          if (!mounted) return;
+          if (loginIntent === 'admin' && !resolved.claims.admin) {
+            pendingLoginIntentRef.current = 'standard';
+            pendingLoginRedirectRef.current = false;
+            setTokenClaims({ admin: false, deliveryPartner: false });
+            setAdminSessionStatus(null);
+            setAuthError(
+              'Access denied: This Google account does not have Administrator privileges. Use an authorized Admin account or switch to Account Sign-In.'
+            );
+            try {
+              await logoutBackendSessions();
+            } catch {
+              // Ignore backend cleanup errors during denied admin login
+            }
+            await signOut(auth);
+            return;
+          }
+
+          lastClaimRefreshRef.current = Date.now();
+          setTokenClaims(resolved.claims);
+          await refreshBackendAuthState(firebaseUser);
+          if (!mounted) return;
+          setClaimsReady(true);
+
+          const currentPath =
+            typeof window !== 'undefined' ? window.location.pathname.replace(/\/+$/, '') || '/' : '/';
+          const shouldRedirectByRole =
+            forceRefresh ||
+            currentPath === '/' ||
+            currentPath === '/partner' ||
+            ((currentPath.startsWith('/admin') || currentPath === '/site-admin') &&
+              resolved.role !== 'admin') ||
+            (currentPath.startsWith('/delivery') && resolved.role !== 'delivery_partner');
+
+          if (shouldRedirectByRole) {
+            const targetView =
+              loginIntent === 'admin' && resolved.claims.admin
+                ? 'admin'
+                : defaultViewForRole(resolved.role);
+            const targetPath =
+              loginIntent === 'admin' && resolved.claims.admin
+                ? '/admin'
+                : defaultPathForRole(resolved.role);
+            setActiveView(targetView);
+            if (typeof window !== 'undefined' && window.location.pathname !== targetPath) {
+              window.history.replaceState({ view: targetView }, '', targetPath);
+            }
+          }
+        } catch {
+          if (!mounted) return;
+          setTokenClaims({ admin: false, deliveryPartner: false });
+          setClaimsReady(true);
+        } finally {
+          pendingLoginIntentRef.current = 'standard';
+          pendingLoginRedirectRef.current = false;
+        }
+      } else {
+        pendingLoginIntentRef.current = 'standard';
+        pendingLoginRedirectRef.current = false;
+        setTokenClaims({ admin: false, deliveryPartner: false });
+        setClaimsReady(true);
+        setUserProfile(null);
+        setAddresses([]);
+        setActiveAddressId(null);
+        setOrders([]);
+        setPartnerOrders([]);
+        setAdminOrders([]);
+        setAdminUsers([]);
+        setAdminProofs([]);
+        setSelectedOrderId(null);
+        void refreshBackendAuthState(null);
+        setActiveView('catalog');
+        if (typeof window !== 'undefined') {
+          const clean = window.location.pathname.replace(/\/+$/, '') || '/';
+          if (
+            clean.startsWith('/admin') ||
+            clean === '/site-admin' ||
+            clean.startsWith('/delivery') ||
+            clean === '/partner'
+          ) {
+            setGuestMode(false);
+            window.history.replaceState({ view: 'catalog' }, '', '/');
+          }
+        }
+      }
+    });
+    return () => {
+      mounted = false;
+      unsub();
+    };
+  }, []);
+
+  // Refresh Firebase ID token custom claims when tab regains focus
+  useEffect(() => {
+    if (!user) return;
+    const handleRefreshIfStale = async () => {
+      if (Date.now() - lastClaimRefreshRef.current < 60_000) return;
+      try {
+        const resolved = await resolveUserRoleFromClaims(user, true);
+        lastClaimRefreshRef.current = Date.now();
+        setTokenClaims(resolved.claims);
+        await refreshBackendAuthState(user);
+      } catch {
+        // Non-fatal transient token refresh error
+      }
+    };
+    const onFocus = () => {
+      void handleRefreshIfStale();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [user]);
+
+  // Sync or create /users/{uid} profile on sign-in
+  useEffect(() => {
+    if (!authReady || !user) return;
+
+    const userRef = doc(db, 'users', user.uid);
+    let bootstrapAttempted = false;
+
+    const unsub = onSnapshot(
+      userRef,
+      (snap) => {
+        if (snap.exists()) {
+          const profile = snap.data() as UserProfile;
+          const isAllowlistedAdmin =
+            user.emailVerified && isAuthorizedAdminEmail(user.email);
+          if (isAllowlistedAdmin && profile.role !== 'admin') {
+            setUserProfile({ ...profile, role: 'admin' });
+            void updateDoc(userRef, {
+              role: 'admin',
+              updatedAt: serverTimestamp(),
+            })
+              .then(() => {
+                syncUserToRtdb({
+                  ...profile,
+                  role: 'admin',
+                });
+              })
+              .catch(() => {
+                // Non-fatal if Firestore rules/claims are pending deployment
+              });
+          } else {
+            setUserProfile(profile);
+            syncUserToRtdb(profile);
+          }
+        } else if (!bootstrapAttempted) {
+          bootstrapAttempted = true;
+          const isAllowlistedAdmin =
+            user.emailVerified && isAuthorizedAdminEmail(user.email);
+          const defaultRole: UserRole = isAllowlistedAdmin ? 'admin' : 'customer';
+          const fallbackName = (
+            user.displayName ||
+            user.email?.split('@')[0] ||
+            'TALBHI User'
+          )
+            .trim()
+            .slice(0, 80);
+
+          const buildProfilePayload = (role: UserRole) => ({
+            id: user.uid,
+            name: fallbackName || 'TALBHI User',
+            email: (user.email || 'user@talbhi.app').slice(0, 160),
+            role,
+            vehicleLabel: '',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+
+          const newProfile = buildProfilePayload(defaultRole);
+          void setDoc(userRef, newProfile)
+            .then(() => {
+              syncUserToRtdb({
+                id: newProfile.id,
+                name: newProfile.name,
+                email: newProfile.email,
+                role: defaultRole,
+                vehicleLabel: '',
+              });
+            })
+            .catch((err) => {
+              const code = (err as { code?: string })?.code;
+              if (defaultRole === 'admin' && code === 'permission-denied') {
+                const fallbackProfile = buildProfilePayload('customer');
+                void setDoc(userRef, fallbackProfile).catch((fallbackErr) => {
+                  handleFirestoreError(fallbackErr, OperationType.CREATE, `users/${user.uid}`);
+                });
+                return;
+              }
+              handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}`);
+            });
+        }
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.GET, `users/${user.uid}`);
+      }
+    );
+
+    return () => unsub();
+  }, [authReady, user]);
+
+  // Public inventory, product catalog overrides, and site-wide messaging rules
+  useEffect(() => {
+    const unsubInventory = onSnapshot(
+      collection(db, 'inventory'),
+      (snapshot) => {
+        const map: Record<string, number> = {};
+        snapshot.docs.forEach((d) => {
+          const data = d.data() as InventoryRecord;
+          if (typeof data.stockCount === 'number') {
+            map[data.productId || d.id] = data.stockCount;
+          }
+        });
+        setInventoryById(map);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'inventory');
+      }
+    );
+
+    const unsubProducts = onSnapshot(
+      collection(db, 'products'),
+      (snapshot) => {
+        const list = snapshot.docs.map((d) => d.data() as Product);
+        setFirestoreProducts(list);
+      },
+      () => {
+        // Fallback smoothly to base catalog if /products has not been created yet
+      }
+    );
+
+    const unsubMessagingConfig = onSnapshot(
+      doc(db, 'siteConfig', 'messaging'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as Partial<SiteMessagingConfig>;
+          setMessagingConfig({
+            ...DEFAULT_SITE_MESSAGING_CONFIG,
+            ...data,
+            configId: 'messaging',
+            predefinedMessages:
+              Array.isArray(data.predefinedMessages) && data.predefinedMessages.length > 0
+                ? data.predefinedMessages
+                : DEFAULT_SITE_MESSAGING_CONFIG.predefinedMessages,
+          });
+        } else {
+          setMessagingConfig(DEFAULT_SITE_MESSAGING_CONFIG);
+        }
+      },
+      () => {
+        setMessagingConfig(DEFAULT_SITE_MESSAGING_CONFIG);
+      }
+    );
+
+    return () => {
+      unsubInventory();
+      unsubProducts();
+      unsubMessagingConfig();
+    };
+  }, []);
+
+  // Customer addresses & own orders listeners
+  useEffect(() => {
+    if (!authReady || !user) return;
+
+    const addrQuery = query(collection(db, 'addresses'), where('userId', '==', user.uid));
+    const unsubAddresses = onSnapshot(
+      addrQuery,
+      (snapshot) => {
+        const list = snapshot.docs.map((d) => d.data() as SavedAddress);
+        list.sort((a, b) => {
+          if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
+          return a.addressId < b.addressId ? 1 : -1;
+        });
+        setAddresses(list);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'addresses');
+      }
+    );
+
+    const ordersQuery = query(collection(db, 'orders'), where('userId', '==', user.uid));
+    const unsubOrders = onSnapshot(
+      ordersQuery,
+      (snapshot) => {
+        const list = snapshot.docs.map(
+          (d) => d.data({ serverTimestamps: 'estimate' }) as OrderRecord
+        );
+        list.sort((a, b) => {
+          const diff = toMillis(b.createdAt) - toMillis(a.createdAt);
+          if (diff !== 0) return diff;
+          return a.orderId < b.orderId ? 1 : -1;
+        });
+        setOrders(list);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'orders');
+      }
+    );
+
+    return () => {
+      unsubAddresses();
+      unsubOrders();
+    };
+  }, [authReady, user]);
+
+  // Delivery Partner assigned orders listener
+  useEffect(() => {
+    if (!authReady || !user || activeRole !== 'delivery_partner') {
+      setPartnerOrders([]);
+      return;
+    }
+
+    const partnerQuery = query(
+      collection(db, 'orders'),
+      where('delivery_partner_id', '==', user.uid)
+    );
+    const unsubPartner = onSnapshot(
+      partnerQuery,
+      (snapshot) => {
+        const list = snapshot.docs.map(
+          (d) => d.data({ serverTimestamps: 'estimate' }) as OrderRecord
+        );
+        list.sort((a, b) => {
+          const diff = toMillis(b.createdAt) - toMillis(a.createdAt);
+          if (diff !== 0) return diff;
+          return a.orderId < b.orderId ? 1 : -1;
+        });
+        setPartnerOrders(list);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'orders');
+      }
+    );
+
+    return () => unsubPartner();
+  }, [authReady, user, activeRole]);
+
+  // Administrator listeners (only active when backend Admin session is verified)
+  useEffect(() => {
+    if (!authReady || !user || !isServerAdminVerified) {
+      setAdminOrders([]);
+      setAdminUsers([]);
+      setAdminProofs([]);
+      return;
+    }
+
+    const unsubAllOrders = onSnapshot(
+      collection(db, 'orders'),
+      (snapshot) => {
+        const list = snapshot.docs.map(
+          (d) => d.data({ serverTimestamps: 'estimate' }) as OrderRecord
+        );
+        list.sort((a, b) => {
+          const diff = toMillis(b.createdAt) - toMillis(a.createdAt);
+          if (diff !== 0) return diff;
+          return a.orderId < b.orderId ? 1 : -1;
+        });
+        setAdminOrders(list);
+      },
+      (err) => {
+        if ((err as { code?: string })?.code === 'permission-denied') {
+          setAdminOrders([]);
+          return;
+        }
+        handleFirestoreError(err, OperationType.LIST, 'orders');
+      }
+    );
+
+    const unsubAllUsers = onSnapshot(
+      collection(db, 'users'),
+      (snapshot) => {
+        const list = snapshot.docs.map((d) => d.data() as UserProfile);
+        list.sort((a, b) => a.name.localeCompare(b.name));
+        setAdminUsers(list);
+      },
+      (err) => {
+        if ((err as { code?: string })?.code === 'permission-denied') {
+          setAdminUsers([]);
+          return;
+        }
+        handleFirestoreError(err, OperationType.LIST, 'users');
+      }
+    );
+
+    const unsubAllProofs = onSnapshot(
+      collection(db, 'deliveryProofs'),
+      (snapshot) => {
+        const list = snapshot.docs.map(
+          (d) => d.data({ serverTimestamps: 'estimate' }) as DeliveryProofRecord
+        );
+        list.sort((a, b) => toMillis(b.uploaded_at) - toMillis(a.uploaded_at));
+        setAdminProofs(list);
+      },
+      (err) => {
+        if ((err as { code?: string })?.code === 'permission-denied') {
+          setAdminProofs([]);
+          return;
+        }
+        handleFirestoreError(err, OperationType.LIST, 'deliveryProofs');
+      }
+    );
+
+    return () => {
+      unsubAllOrders();
+      unsubAllUsers();
+      unsubAllProofs();
+    };
+  }, [authReady, user, isServerAdminVerified]);
+
+  // Strict route guard: blocks /admin, /admin/studio, and /delivery even if manually entered
+  useEffect(() => {
+    if (!authReady) return;
+
+    if (!user) {
+      if (activeView === 'admin' || activeView === 'admin_studio' || activeView === 'partner') {
+        setGuestMode(false);
+        setAuthError('Sign in to access your assigned portal.');
+        setActiveView('catalog');
+        if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+          window.history.replaceState({ view: 'catalog' }, '', '/');
+        }
+      }
+      return;
+    }
+
+    if (!claimsReady) return;
+
+    if ((activeView === 'admin' || activeView === 'admin_studio') && activeRole !== 'admin') {
+      const targetView = defaultViewForRole(activeRole);
+      const targetPath = defaultPathForRole(activeRole);
+      setActiveView(targetView);
+      if (typeof window !== 'undefined' && window.location.pathname !== targetPath) {
+        window.history.replaceState({ view: targetView }, '', targetPath);
+      }
+      return;
+    }
+
+    if (activeView === 'partner' && activeRole !== 'delivery_partner') {
+      const targetView = defaultViewForRole(activeRole);
+      const targetPath = defaultPathForRole(activeRole);
+      setActiveView(targetView);
+      if (typeof window !== 'undefined' && window.location.pathname !== targetPath) {
+        window.history.replaceState({ view: targetView }, '', targetPath);
+      }
+      return;
+    }
+
+    if (typeof window !== 'undefined') {
+      const clean = window.location.pathname.replace(/\/+$/, '') || '/';
+      if (clean === '/' || clean === '/partner') {
+        const targetView = defaultViewForRole(activeRole);
+        const targetPath = defaultPathForRole(activeRole);
+        setActiveView(targetView);
+        window.history.replaceState({ view: targetView }, '', targetPath);
+      }
+    }
+  }, [authReady, claimsReady, user, activeRole, activeView]);
+
+  const allManagedProducts = useMemo(
+    () => mergeCatalogProducts(TALBHI_CATALOG, firestoreProducts, inventoryById),
+    [firestoreProducts, inventoryById]
+  );
+
+  const catalogWithStock = useMemo(
+    () => allManagedProducts.filter((item) => item.isActive !== false),
+    [allManagedProducts]
+  );
+
+  const stockById = useMemo(() => {
+    const map: Record<string, number> = {};
+    catalogWithStock.forEach((p) => {
+      map[p.id] = p.stockCount;
+    });
+    return map;
+  }, [catalogWithStock]);
+
+  const selectedProduct = useMemo(
+    () => catalogWithStock.find((p) => p.id === selectedProductId) || null,
+    [catalogWithStock, selectedProductId]
+  );
+
+  const activeAddress = useMemo(() => {
+    if (addresses.length === 0) return null;
+    if (activeAddressId) {
+      const matched = addresses.find((a) => a.addressId === activeAddressId);
+      if (matched) return matched;
+    }
+    return addresses.find((a) => a.isDefault) || addresses[0];
+  }, [addresses, activeAddressId]);
+
+  const handleSignIn = async (intent: LoginPageMode = 'standard') => {
+    setAuthError(null);
+    setSigningIn(true);
+    pendingLoginIntentRef.current = intent;
+    pendingLoginRedirectRef.current = true;
+    try {
+      const provider = intent === 'admin' ? adminGoogleProvider : googleProvider;
+      const cred = await signInWithPopup(auth, provider);
+      const resolved = await resolveUserRoleFromClaims(cred.user, true);
+      lastClaimRefreshRef.current = Date.now();
+
+      if (intent === 'admin' && !resolved.claims.admin) {
+        pendingLoginIntentRef.current = 'standard';
+        pendingLoginRedirectRef.current = false;
+        setGuestMode(false);
+        setTokenClaims({ admin: false, deliveryPartner: false });
+        setAdminSessionStatus(null);
+        try {
+          await logoutBackendSessions();
+        } catch {
+          // Proceed with Firebase sign-out even if cookie cleanup failed
+        }
+        await signOut(auth);
+        setAuthError(
+          'Access denied: This Google account does not have Administrator privileges. Use an authorized Admin account or switch to Account Sign-In.'
+        );
+        setSigningIn(false);
+        return;
+      }
+
+      setGuestMode(false);
+      setTokenClaims(resolved.claims);
+      await refreshBackendAuthState(cred.user);
+      setClaimsReady(true);
+
+      const targetView =
+        intent === 'admin' ? 'admin' : defaultViewForRole(resolved.role);
+      const targetPath =
+        intent === 'admin' ? '/admin' : defaultPathForRole(resolved.role);
+      setActiveView(targetView);
+      if (typeof window !== 'undefined') {
+        window.history.replaceState({ view: targetView }, '', targetPath);
+      }
+    } catch (err) {
+      pendingLoginIntentRef.current = 'standard';
+      pendingLoginRedirectRef.current = false;
+      setAuthError(err instanceof Error ? err.message : 'Unable to sign in with Google.');
+    }
+    setSigningIn(false);
+  };
+
+  const handleSignOut = async () => {
+    setGuestMode(false);
+    try {
+      await logoutBackendSessions();
+    } catch {
+      // Proceed with Firebase sign-out even if cookie cleanup failed
+    }
+    setTokenClaims({ admin: false, deliveryPartner: false });
+    setClaimsReady(true);
+    setAdminOrders([]);
+    setAdminUsers([]);
+    setAdminProofs([]);
+    setAdminSessionStatus(null);
+    await signOut(auth);
+    if (typeof window !== 'undefined') {
+      window.history.replaceState({ view: 'catalog' }, '', '/');
+    }
+  };
+
+  const handleAdminVerified = async () => {
+    await refreshFirebaseIdTokenClaims();
+    if (user) {
+      const resolved = await resolveUserRoleFromClaims(user, true);
+      setTokenClaims(resolved.claims);
+      await refreshBackendAuthState(user);
+      if (resolved.role === 'admin') {
+        navigateToView('admin', true);
+      } else {
+        navigateToView(defaultViewForRole(resolved.role), true);
+      }
+    }
+  };
+
+  const handleAdminSessionEnded = () => {
+    setAdminOrders([]);
+    setAdminUsers([]);
+    setAdminProofs([]);
+    void refreshBackendAuthState(user);
+  };
+
+  const addToCart = (product: Product, qty = 1) => {
+    const liveStock = stockById[product.id] ?? product.stockCount;
+    if (liveStock <= 0) return;
+    const cap = Math.min(10, liveStock);
+
+    setCart((prev) => {
+      const existing = prev.find((i) => i.product.id === product.id);
+      if (existing) {
+        return prev.map((i) =>
+          i.product.id === product.id
+            ? { ...i, quantity: Math.min(cap, i.quantity + qty) }
+            : i
+        );
+      }
+      return [...prev, { product, quantity: Math.min(cap, qty) }];
+    });
+  };
+
+  const updateCartQty = (productId: string, delta: number) => {
+    setCart((prev) =>
+      prev
+        .map((item) => {
+          if (item.product.id !== productId) return item;
+          const liveStock = stockById[productId] ?? item.product.stockCount;
+          const cap = Math.min(10, liveStock);
+          return { ...item, quantity: Math.min(cap, item.quantity + delta) };
+        })
+        .filter((item) => item.quantity > 0)
+    );
+  };
+
+  const removeCartItem = (productId: string) => {
+    setCart((prev) => prev.filter((item) => item.product.id !== productId));
+  };
+
+  const bagCount = useMemo(
+    () => cart.reduce((sum, item) => sum + item.quantity, 0),
+    [cart]
+  );
+
+  const activeOrder = useMemo(() => {
+    if (orders.length === 0) return null;
+    if (selectedOrderId) {
+      const matched = orders.find((o) => o.orderId === selectedOrderId);
+      if (matched) return matched;
+    }
+    return orders[0];
+  }, [orders, selectedOrderId]);
+
+  const handleOrderCreated = (newOrder: OrderRecord) => {
+    setSelectedOrderId(newOrder.orderId);
+    navigateToView('tracking');
+  };
+
+  const openNewAddressModal = () => {
+    setEditingAddress(null);
+    setAddressModalOpen(true);
+  };
+
+  const openEditAddressModal = (address: SavedAddress) => {
+    setEditingAddress(address);
+    setAddressModalOpen(true);
+  };
+
+  const selectedProductInBag = selectedProduct
+    ? cart.find((c) => c.product.id === selectedProduct.id)?.quantity || 0
+    : 0;
+
+  const navItems = useMemo(() => {
+    if (isAdminClaimVerified) {
+      return [
+        { id: 'admin' as AppView, label: 'Operations', short: 'Admin', icon: ShieldCheck },
+        { id: 'admin_studio' as AppView, label: 'Site Studio', short: 'Studio', icon: SlidersHorizontal },
+        { id: 'catalog' as AppView, label: 'Catalog', short: 'Catalog', icon: Store },
+        { id: 'tracking' as AppView, label: 'Live Tracking', short: 'Track', icon: MapPin },
+        { id: 'orders' as AppView, label: 'Orders', short: 'Orders', icon: Package },
+      ];
+    }
+    if (activeRole === 'delivery_partner') {
+      return [
+        { id: 'partner' as AppView, label: 'Partner Dispatch', short: 'Dispatch', icon: Bike },
+        { id: 'catalog' as AppView, label: 'Catalog', short: 'Catalog', icon: Store },
+        { id: 'tracking' as AppView, label: 'Live Tracking', short: 'Track', icon: MapPin },
+        { id: 'orders' as AppView, label: 'Orders', short: 'Orders', icon: Package },
+      ];
+    }
+    return [
+      { id: 'catalog' as AppView, label: 'Catalog', short: 'Catalog', icon: Store },
+      { id: 'addresses' as AppView, label: 'Addresses', short: 'Addresses', icon: Home },
+      { id: 'tracking' as AppView, label: 'Live Tracking', short: 'Track', icon: MapPin },
+      { id: 'orders' as AppView, label: 'Orders', short: 'Orders', icon: Package },
+    ];
+  }, [activeRole, isAdminClaimVerified]);
+
+  if (!authReady || (user && !claimsReady)) {
+    return (
+      <div className="min-h-screen bg-[#F8F7F4] dark:bg-[#111110] flex items-center justify-center">
+        <span className="font-display text-2xl font-bold tracking-tight text-stone-900 dark:text-stone-100">
+          TALBHI
+        </span>
+      </div>
+    );
+  }
+
+  if (!user && !guestMode) {
+    return (
+      <>
+        <CustomerLoginPage
+          signingIn={signingIn}
+          authError={authError}
+          loginMode={loginMode}
+          themePreference={themePreference}
+          resolvedTheme={resolvedTheme}
+          visualTheme={visualTheme}
+          isThemeTransitioning={isThemeTransitioning}
+          onChangeLoginMode={(mode) => {
+            setAuthError(null);
+            setLoginMode(mode);
+          }}
+          onChangeTheme={setThemePreference}
+          onSignIn={handleSignIn}
+          onBrowseAsGuest={() => {
+            setAuthError(null);
+            setGuestMode(true);
+            setActiveView('catalog');
+            if (typeof window !== 'undefined') {
+              window.history.replaceState({ view: 'catalog' }, '', '/customer');
+            }
+          }}
+        />
+        <SoapFloodRim floodState={floodState} />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#F8F7F4] dark:bg-[#111110] text-[#141413] dark:text-stone-100 pb-16 md:pb-0 transition-colors">
+      {quotaExceeded && (
+        <div className="bg-amber-50 dark:bg-amber-950/70 border-b border-amber-200 dark:border-amber-800/70 text-amber-900 dark:text-amber-200 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+          <span>
+            Google Maps Platform quota reached. If you are the app owner, visit{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-950 dark:text-amber-100 hover:text-amber-800 dark:hover:text-white"
+            >
+              maps developer site
+            </a>{' '}
+            for instructions to update your account.
+          </span>
+        </div>
+      )}
+
+      {/* Top Bar Contract: Exactly 3 zones separated by gap-8 */}
+      <header className="sticky top-0 z-30 h-14 bg-[#F8F7F4]/92 dark:bg-[#111110]/92 backdrop-blur-md border-b border-stone-200 dark:border-stone-800">
+        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-8">
+          {/* Zone 1: Single text element wordmark */}
+          <button
+            type="button"
+            onClick={() =>
+              navigateToView(
+                isAdminClaimVerified
+                  ? 'admin'
+                  : activeRole === 'delivery_partner'
+                    ? 'partner'
+                    : 'catalog'
+              )
+            }
+            className="font-display text-xl font-bold tracking-tight text-stone-900 dark:text-stone-100 whitespace-nowrap shrink-0 text-left"
+          >
+            TALBHI
+          </button>
+
+          {/* Zone 2: 4 concise single-line nav links */}
+          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-stone-600 dark:text-stone-400">
+            {navItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => navigateToView(item.id)}
+                className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                  activeView === item.id
+                    ? 'border-stone-900 dark:border-stone-100 text-stone-900 dark:text-stone-100'
+                    : 'border-transparent hover:text-stone-900 dark:hover:text-stone-100'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
+
+          {/* Zone 3: 1 primary action */}
+          <div className="shrink-0">
+            <button
+              type="button"
+              onClick={() => setCartOpen(true)}
+              className="inline-flex items-center gap-2 min-h-[40px] px-4 py-1.5 rounded-xl bg-stone-900 text-white hover:bg-stone-800 dark:bg-stone-100 dark:text-stone-950 dark:hover:bg-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 tabular-nums"
+            >
+              <ShoppingBag className="w-4 h-4" />
+              <span>Bag ({bagCount})</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Secondary Account, Role & Theme Bar (below header fold) */}
+      <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 pt-3 flex flex-wrap items-center justify-between gap-3 text-xs text-stone-600 dark:text-stone-400">
+        {user ? (
+          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+            <span className="truncate">Signed in as {user.email}</span>
+            <span aria-hidden="true">·</span>
+            <span className="text-amber-800 dark:text-amber-400 font-semibold whitespace-nowrap">
+              Role: {ROLE_LABELS[activeRole]}
+            </span>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => navigateToView('addresses')}
+              className="text-stone-800 dark:text-stone-200 hover:underline font-medium whitespace-nowrap"
+            >
+              {addresses.length} {addresses.length === 1 ? 'Saved Address' : 'Saved Addresses'}
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2 min-w-0">
+            <span>Browsing as Guest</span>
+            {authError && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-red-700 dark:text-red-400">{authError}</span>
+              </>
+            )}
+          </div>
+        )}
+
+        <div className="flex items-center gap-3 flex-wrap">
+          <ThemeSwitcher
+            preference={themePreference}
+            resolvedTheme={resolvedTheme}
+            visualTheme={visualTheme}
+            isTransitioning={isThemeTransitioning}
+            onChange={setThemePreference}
+            compact
+          />
+
+          {user ? (
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              className="inline-flex items-center gap-1 text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100 py-1 whitespace-nowrap"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Sign Out</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setGuestMode(false);
+                if (typeof window !== 'undefined') {
+                  window.history.replaceState({ view: 'catalog' }, '', '/');
+                }
+                setActiveView('catalog');
+              }}
+              className="inline-flex items-center gap-1 font-medium text-amber-800 hover:text-amber-950 dark:text-amber-400 dark:hover:text-amber-300 py-1 whitespace-nowrap"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              <span>Sign In</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      <main className="flex-1">
+        {activeView === 'catalog' && (
+          <CatalogView
+            products={catalogWithStock}
+            cart={cart}
+            activeAddress={activeAddress}
+            isSignedIn={Boolean(user)}
+            messagingConfig={messagingConfig}
+            onSelectProduct={(p) => setSelectedProductId(p.id)}
+            onAddToCart={(p) => addToCart(p, 1)}
+            onOpenAddressModal={openNewAddressModal}
+            onGoToAddresses={() => navigateToView('addresses')}
+            onSignIn={() => handleSignIn('standard')}
+          />
+        )}
+
+        {activeView === 'addresses' && (
+          <AddressBookView
+            user={user}
+            addresses={addresses}
+            activeAddressId={activeAddress?.addressId || null}
+            onSelectActiveAddress={(id) => setActiveAddressId(id)}
+            onOpenNewAddress={openNewAddressModal}
+            onEditAddress={openEditAddressModal}
+            onSignIn={() => handleSignIn('standard')}
+            onContinueToShop={() => navigateToView('catalog')}
+          />
+        )}
+
+        {activeView === 'tracking' && (
+          <LiveTrackingView
+            order={activeOrder}
+            currentUserUid={user?.uid || null}
+            hasMapsApiKey={Boolean(GOOGLE_MAPS_API_KEY)}
+            messagingConfig={messagingConfig}
+            onBrowseCatalog={() => navigateToView('catalog')}
+          />
+        )}
+
+        {activeView === 'orders' && (
+          <OrdersHistoryView
+            orders={orders}
+            onTrackOrder={(id) => {
+              setSelectedOrderId(id);
+              navigateToView('tracking');
+            }}
+            onBrowseCatalog={() => navigateToView('catalog')}
+          />
+        )}
+
+        {activeView === 'partner' && user && claimsReady && activeRole === 'delivery_partner' && userProfile && (
+          <DeliveryPartnerDashboard
+            currentUser={userProfile}
+            assignedOrders={partnerOrders}
+            messagingConfig={messagingConfig}
+          />
+        )}
+
+        {(activeView === 'admin' || activeView === 'admin_studio') && isAdminClaimVerified && user && (
+          isServerAdminVerified ? (
+            activeView === 'admin_studio' ? (
+              <SiteControlAdminDashboard
+                currentUser={
+                  userProfile || {
+                    id: user.uid,
+                    name: user.displayName || user.email?.split('@')[0] || 'Administrator',
+                    email: user.email || '',
+                    role: 'admin',
+                  }
+                }
+                products={allManagedProducts}
+                allOrders={adminOrders}
+                messagingConfig={messagingConfig}
+                onOpenOperationsConsole={() => navigateToView('admin')}
+                onPreviewStorefront={() => navigateToView('catalog')}
+              />
+            ) : (
+              <AdminDashboard
+                currentUser={
+                  userProfile || {
+                    id: user.uid,
+                    name: user.displayName || user.email?.split('@')[0] || 'Administrator',
+                    email: user.email || '',
+                    role: 'admin',
+                  }
+                }
+                allOrders={adminOrders}
+                allUsers={adminUsers}
+                allProofs={adminProofs}
+                messagingConfig={messagingConfig}
+                onAdminSessionEnded={handleAdminSessionEnded}
+                onOpenSiteStudio={() => navigateToView('admin_studio')}
+              />
+            )
+          ) : (
+            <AdminAuthGate
+              user={user}
+              sessionStatus={adminSessionStatus}
+              onVerified={handleAdminVerified}
+              onReturnToCatalog={() => navigateToView('catalog', true)}
+            />
+          )
+        )}
+      </main>
+
+      <footer className="border-t border-stone-200 dark:border-stone-800 bg-white dark:bg-[#1A1918] mt-12">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-stone-500 dark:text-stone-400">
+          <div className="space-y-1 max-w-2xl">
+            <p className="font-medium text-stone-800 dark:text-stone-200">
+              TALBHI · Express Tobacco Delivery &amp; Live Tracking
+            </p>
+            <p>
+              STATUTORY WARNING: Smoking causes cancer and heart disease. Packed fresh from climate-sealed humidors and delivered with live GPS tracking.
+            </p>
+          </div>
+          <div className="flex items-center gap-4 whitespace-nowrap">
+            {isAdminClaimVerified && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => navigateToView('admin')}
+                  className="hover:text-stone-900 dark:hover:text-stone-100 underline underline-offset-4"
+                >
+                  Operations Console
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigateToView('admin_studio')}
+                  className="hover:text-stone-900 dark:hover:text-stone-100 underline underline-offset-4"
+                >
+                  Site Studio
+                </button>
+              </>
+            )}
+            <p>© {new Date().getFullYear()} TALBHI Courier Ltd.</p>
+          </div>
+        </div>
+      </footer>
+
+      {/* Mobile Fixed Thumb-Zone Bottom Tab Bar */}
+      <nav
+        aria-label="Mobile Navigation"
+        className={`md:hidden fixed bottom-0 left-0 right-0 z-40 h-14 pb-safe bg-white/95 dark:bg-[#1A1918]/95 backdrop-blur-md border-t border-stone-200 dark:border-stone-800 grid ${
+          navItems.length === 5 ? 'grid-cols-5' : 'grid-cols-4'
+        } items-center`}
+      >
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const active = activeView === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => navigateToView(item.id)}
+              className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 ${
+                active
+                  ? 'text-stone-900 dark:text-stone-100 font-semibold'
+                  : 'text-stone-500 dark:text-stone-400'
+              }`}
+            >
+              <Icon className="w-5 h-5" />
+              <span className="text-[10px] tracking-tight">{item.short}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      <ProductDetailSheet
+        product={selectedProduct}
+        inBagCount={selectedProductInBag}
+        onClose={() => setSelectedProductId(null)}
+        onAddToCart={(p, q) => addToCart(p, q)}
+      />
+
+      <CartDrawer
+        open={cartOpen}
+        onClose={() => setCartOpen(false)}
+        items={cart}
+        stockById={stockById}
+        user={user}
+        activeAddress={activeAddress}
+        addresses={addresses}
+        onSelectAddress={(id) => setActiveAddressId(id)}
+        onOpenNewAddress={openNewAddressModal}
+        onEditAddress={openEditAddressModal}
+        onUpdateQty={updateCartQty}
+        onRemoveItem={removeCartItem}
+        onClearCart={() => setCart([])}
+        onSignIn={handleSignIn}
+        onOrderCreated={handleOrderCreated}
+      />
+
+      <AddressFormModal
+        open={addressModalOpen}
+        onClose={() => {
+          setAddressModalOpen(false);
+          setEditingAddress(null);
+        }}
+        user={user}
+        hasMapsApiKey={Boolean(GOOGLE_MAPS_API_KEY)}
+        existingAddresses={addresses}
+        editingAddress={editingAddress}
+        onSignIn={handleSignIn}
+        onSaved={(saved) => setActiveAddressId(saved.addressId)}
+      />
+
+      <SoapFloodRim floodState={floodState} />
+      <OfflineIndicator />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      {GOOGLE_MAPS_API_KEY ? (
+        <APIProvider apiKey={GOOGLE_MAPS_API_KEY} language="en" region="IN">
+          <TalbhiShell />
+        </APIProvider>
+      ) : (
+        <TalbhiShell />
+      )}
+    </ErrorBoundary>
+  );
+}

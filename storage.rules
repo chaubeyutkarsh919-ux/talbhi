@@ -1,0 +1,49 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Deny all public or unverified bucket access by default
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedInVerified() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isAdminClaim() {
+      return isSignedInVerified() && (
+        request.auth.token.admin == true ||
+        ('email' in request.auth.token &&
+          request.auth.token.email is string &&
+          request.auth.token.email.lower() == 'manasbrahman7291@gmail.com')
+      );
+    }
+
+    function isPartnerClaim() {
+      return isSignedInVerified() && request.auth.token.deliveryPartner == true;
+    }
+
+    // Private delivery confirmation photographs
+    // Reads are issued primarily via backend short-lived V4 signed URLs;
+    // direct authenticated SDK reads are restricted to admin, order customer, or assigned rider metadata.
+    match /deliveryProofs/{orderId}/{fileName} {
+      allow read: if isSignedInVerified() && (
+        isAdminClaim() ||
+        resource.metadata.customerId == request.auth.uid ||
+        (isPartnerClaim() && resource.metadata.deliveryPartnerId == request.auth.uid)
+      );
+
+      allow create, update: if isPartnerClaim() &&
+        orderId.matches('^[a-zA-Z0-9_\\-]{1,64}$') &&
+        fileName.matches('^[a-zA-Z0-9_\\-.]{1,128}$') &&
+        request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= 10 * 1024 * 1024 &&
+        request.resource.contentType.matches('image/(jpeg|png|webp)') &&
+        request.resource.metadata.orderId == orderId &&
+        request.resource.metadata.deliveryPartnerId == request.auth.uid;
+
+      allow delete: if false;
+    }
+  }
+}

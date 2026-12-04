@@ -1,0 +1,72 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "users": {
+      ".indexOn": ["role"],
+      "$uid": {
+        ".read": "auth != null && auth.token.email_verified === true && (auth.uid === $uid || auth.token.admin === true || auth.token.email === 'manasbrahman7291@gmail.com')",
+        ".write": "auth != null && auth.token.email_verified === true && (auth.token.admin === true || auth.token.email === 'manasbrahman7291@gmail.com' || (auth.uid === $uid && ((!data.exists() && newData.exists() && newData.child('role').val() === 'customer') || (data.exists() && newData.exists() && newData.child('role').val() === data.child('role').val() && newData.child('email').val() === data.child('email').val()))))",
+        ".validate": "newData.hasChildren(['id', 'name', 'email', 'role']) && newData.child('id').val() === $uid && newData.child('name').isString() && newData.child('name').val().length >= 1 && newData.child('name').val().length <= 80 && newData.child('email').isString() && newData.child('email').val().length >= 3 && newData.child('email').val().length <= 160 && (newData.child('role').val() === 'customer' || newData.child('role').val() === 'delivery_partner' || newData.child('role').val() === 'admin')"
+      }
+    },
+    "orders": {
+      ".indexOn": ["userId", "delivery_partner_id", "status"],
+      "$orderId": {
+        ".read": "auth != null && auth.token.email_verified === true && (auth.token.admin === true || auth.token.email === 'manasbrahman7291@gmail.com' || data.child('userId').val() === auth.uid || (auth.token.deliveryPartner === true && data.child('delivery_partner_id').val() === auth.uid))",
+        ".write": "auth != null && auth.token.email_verified === true && ((!data.exists() && newData.exists() && newData.child('userId').val() === auth.uid && newData.child('customer_id').val() === auth.uid && newData.child('status').val() === 'confirmed' && (!newData.child('delivery_partner_id').exists() || newData.child('delivery_partner_id').val() === '') && (!newData.child('proof_image_url').exists() || newData.child('proof_image_url').val() === '')) || (data.exists() && newData.exists() && newData.child('userId').val() === data.child('userId').val() && newData.child('customer_id').val() === data.child('customer_id').val() && newData.child('total').val() === data.child('total').val() && (auth.token.admin === true || auth.token.email === 'manasbrahman7291@gmail.com' || (data.child('userId').val() === auth.uid && (data.child('status').val() === 'confirmed' || data.child('status').val() === 'packing') && newData.child('status').val() === 'cancelled' && newData.child('delivery_partner_id').val() === data.child('delivery_partner_id').val()) || (auth.token.deliveryPartner === true && data.child('delivery_partner_id').val() === auth.uid && newData.child('delivery_partner_id').val() === data.child('delivery_partner_id').val() && data.child('status').val() !== 'delivered' && data.child('status').val() !== 'cancelled' && newData.child('status').val() !== 'confirmed' && newData.child('status').val() !== 'cancelled' && (newData.child('status').val() !== 'delivered' || (newData.child('proof_image_url').isString() && newData.child('proof_image_url').val().length > 0 && root.child('deliveryProof').child($orderId).exists()))))))",
+        ".validate": "newData.hasChildren(['orderId', 'userId', 'customer_id', 'status', 'total']) && newData.child('orderId').val() === $orderId && newData.child('total').isNumber() && newData.child('total').val() > 0 && (newData.child('status').val() === 'confirmed' || newData.child('status').val() === 'processing' || newData.child('status').val() === 'out_for_delivery' || newData.child('status').val() === 'delivered' || newData.child('status').val() === 'cancelled') && (!newData.child('proof_image_url').exists() || newData.child('proof_image_url').val() === '' || (newData.child('proof_image_url').isString() && newData.child('proof_image_url').val().matches(/^(https:\\/\\/.+|storage:\\/\\/deliveryProofs\\/[a-zA-Z0-9_-]+\\/[a-zA-Z0-9_.-]+|data:image\\/(jpeg|png|webp);base64,[A-Za-z0-9+\\/=]+)$/)))",
+        "orderItems": {
+          "$itemId": {
+            ".read": "auth != null && auth.token.email_verified === true && (auth.token.admin === true || auth.token.email === 'manasbrahman7291@gmail.com' || root.child('orders').child($orderId).child('userId').val() === auth.uid || (auth.token.deliveryPartner === true && root.child('orders').child($orderId).child('delivery_partner_id').val() === auth.uid))",
+            ".write": "auth != null && auth.token.email_verified === true && !data.exists() && newData.exists() && root.child('orders').child($orderId).child('userId').val() === auth.uid && newData.child('customer_id').val() === auth.uid && newData.child('order_id').val() === $orderId"
+          }
+        }
+      }
+    },
+    "messages": {
+      "$orderId": {
+        ".read": "auth != null && auth.token.email_verified === true && (auth.token.admin === true || auth.token.email === 'manasbrahman7291@gmail.com' || root.child('orders').child($orderId).child('userId').val() === auth.uid || (auth.token.deliveryPartner === true && root.child('orders').child($orderId).child('delivery_partner_id').val() === auth.uid))",
+        "$messageId": {
+          ".write": "auth != null && auth.token.email_verified === true && !data.exists() && newData.exists() && root.child('orders').child($orderId).exists() && root.child('orders').child($orderId).child('status').val() !== 'delivered' && root.child('orders').child($orderId).child('status').val() !== 'cancelled' && newData.child('sender_id').val() === auth.uid && ((auth.token.deliveryPartner === true && root.child('orders').child($orderId).child('delivery_partner_id').val() === auth.uid && (newData.child('senderRole').val() === 'delivery_partner' || newData.child('senderRole').val() === 'system')) || ((auth.token.admin === true || auth.token.email === 'manasbrahman7291@gmail.com') && newData.child('senderRole').val() === 'system'))",
+          ".validate": "newData.hasChildren(['messageId', 'orderId', 'sender_id', 'senderRole', 'body', 'createdAt']) && newData.child('messageId').val() === $messageId && newData.child('orderId').val() === $orderId && newData.child('body').isString() && newData.child('body').val().length >= 1 && newData.child('body').val().length <= 500"
+        }
+      }
+    },
+    "deliveryProof": {
+      "$orderId": {
+        ".read": "auth != null && auth.token.email_verified === true && (auth.token.admin === true || auth.token.email === 'manasbrahman7291@gmail.com' || root.child('orders').child($orderId).child('userId').val() === auth.uid || (auth.token.deliveryPartner === true && root.child('orders').child($orderId).child('delivery_partner_id').val() === auth.uid))",
+        ".write": "auth != null && auth.token.email_verified === true && newData.exists() && auth.token.deliveryPartner === true && root.child('orders').child($orderId).exists() && root.child('orders').child($orderId).child('delivery_partner_id').val() === auth.uid && root.child('orders').child($orderId).child('status').val() !== 'delivered' && root.child('orders').child($orderId).child('status').val() !== 'cancelled' && newData.child('order_id').val() === $orderId && newData.child('delivery_partner_id').val() === auth.uid && newData.child('customer_id').val() === root.child('orders').child($orderId).child('userId').val()",
+        ".validate": "newData.hasChildren(['id', 'order_id', 'customer_id', 'delivery_partner_id', 'image_url', 'uploaded_at']) && newData.child('id').val() === $orderId && newData.child('image_url').isString() && newData.child('image_url').val().matches(/^(https:\\/\\/.+|storage:\\/\\/deliveryProofs\\/[a-zA-Z0-9_-]+\\/[a-zA-Z0-9_.-]+|data:image\\/(jpeg|png|webp);base64,[A-Za-z0-9+\\/=]+)$/)"
+      }
+    },
+    "adminNotes": {
+      "$orderId": {
+        ".read": "auth != null && auth.token.email_verified === true && (auth.token.admin === true || auth.token.email === 'manasbrahman7291@gmail.com')",
+        ".write": "auth != null && auth.token.email_verified === true && (auth.token.admin === true || auth.token.email === 'manasbrahman7291@gmail.com')",
+        ".validate": "newData.hasChildren(['orderId', 'note', 'updatedByUid', 'updatedAt']) && newData.child('orderId').val() === $orderId && newData.child('note').isString() && newData.child('note').val().length <= 2000"
+      }
+    },
+    "adminLogs": {
+      "$logId": {
+        ".read": "auth != null && auth.token.email_verified === true && (auth.token.admin === true || auth.token.email === 'manasbrahman7291@gmail.com')",
+        ".write": "auth != null && auth.token.email_verified === true && (auth.token.admin === true || auth.token.email === 'manasbrahman7291@gmail.com') && !data.exists() && newData.exists()",
+        ".validate": "newData.hasChildren(['id', 'event', 'actorUid', 'outcome', 'timestamp']) && newData.child('id').val() === $logId"
+      }
+    },
+    "products": {
+      "$productId": {
+        ".read": true,
+        ".write": "auth != null && auth.token.email_verified === true && (auth.token.admin === true || auth.token.email === 'manasbrahman7291@gmail.com')",
+        ".validate": "newData.hasChildren(['id', 'name', 'price', 'stockCount']) && newData.child('id').val() === $productId && newData.child('price').isNumber() && newData.child('price').val() > 0 && newData.child('stockCount').isNumber() && newData.child('stockCount').val() >= 0"
+      }
+    },
+    "siteConfig": {
+      "$configId": {
+        ".read": true,
+        ".write": "auth != null && auth.token.email_verified === true && (auth.token.admin === true || auth.token.email === 'manasbrahman7291@gmail.com')",
+        ".validate": "newData.hasChildren(['configId', 'messagingEnabled', 'allowPartnerCustomText', 'panelTitle']) && newData.child('configId').val() === $configId"
+      }
+    }
+  }
+}

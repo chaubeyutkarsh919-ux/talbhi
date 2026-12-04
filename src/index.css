@@ -1,0 +1,159 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Fraunces", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #f8f7f4;
+    color: #141413;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    scroll-behavior: smooth;
+  }
+
+  html.dark {
+    background-color: #111110;
+    color: #f5f5f4;
+  }
+
+  body {
+    margin: 0;
+    background-color: #f8f7f4;
+    color: #141413;
+    overflow-x: hidden;
+  }
+
+  html.dark body {
+    background-color: #111110;
+    color: #f5f5f4;
+    letter-spacing: 0.005em;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Soap-bubble theme transition: root flood + top-layer thin-film rim + uninterrupted switch */
+html.soap-theme-transitioning::view-transition-old(root),
+html.soap-theme-transitioning::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+html.soap-theme-transitioning::view-transition-group(root) {
+  z-index: 1;
+}
+
+html.soap-theme-transitioning::view-transition-group(soap-rim) {
+  z-index: 2;
+  overflow: visible;
+  animation: none;
+}
+
+html.soap-theme-transitioning::view-transition-old(soap-rim) {
+  display: none;
+}
+
+html.soap-theme-transitioning::view-transition-new(soap-rim) {
+  animation: none;
+  mix-blend-mode: normal;
+  transform-origin: center center;
+}
+
+html.soap-theme-transitioning::view-transition-group(soap-switch-control) {
+  z-index: 3;
+  animation: none;
+}
+
+html.soap-theme-transitioning::view-transition-old(soap-switch-control) {
+  display: none;
+}
+
+html.soap-theme-transitioning::view-transition-new(soap-switch-control) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+@keyframes soap-iridescent-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.soap-film-rim {
+  background: conic-gradient(
+    from 25deg,
+    rgba(125, 211, 252, 0.92),
+    rgba(216, 180, 254, 0.88),
+    rgba(253, 224, 71, 0.82),
+    rgba(251, 146, 60, 0.78),
+    rgba(110, 231, 183, 0.88),
+    rgba(125, 211, 252, 0.92)
+  );
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px));
+}
+
+.soap-film-rim-wave {
+  background: conic-gradient(
+    from 10deg,
+    rgba(125, 211, 252, 0.95),
+    rgba(196, 181, 253, 0.9),
+    rgba(253, 224, 71, 0.8),
+    rgba(251, 146, 60, 0.72),
+    rgba(110, 231, 183, 0.9),
+    rgba(125, 211, 252, 0.95)
+  );
+  -webkit-mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - 14px),
+    rgba(0, 0, 0, 0.25) calc(100% - 8px),
+    rgba(0, 0, 0, 0.95) calc(100% - 2.5px),
+    #000 calc(100% - 1px),
+    transparent 100%
+  );
+  mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - 14px),
+    rgba(0, 0, 0, 0.25) calc(100% - 8px),
+    rgba(0, 0, 0, 0.95) calc(100% - 2.5px),
+    #000 calc(100% - 1px),
+    transparent 100%
+  );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
