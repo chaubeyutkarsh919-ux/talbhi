@@ -807,7 +807,22 @@ function TalbhiShell() {
     } catch (err) {
       pendingLoginIntentRef.current = 'standard';
       pendingLoginRedirectRef.current = false;
-      setAuthError(err instanceof Error ? err.message : 'Unable to sign in with Google.');
+      const code = (err as { code?: string })?.code || '';
+      const rawMessage = err instanceof Error ? err.message : 'Unable to sign in with Google.';
+      if (code === 'auth/unauthorized-domain' || rawMessage.includes('auth/unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        const portSuffix =
+          typeof window !== 'undefined' && window.location.port ? `:${window.location.port}` : '';
+        const localhostHint =
+          host === '127.0.0.1'
+            ? ` You can also open http://localhost${portSuffix} once "localhost" is authorized.`
+            : '';
+        setAuthError(
+          `Domain "${host}" is not authorized in Firebase Authentication for project "sylvan-synapse-vdrm3". Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains.${localhostHint}`
+        );
+      } else {
+        setAuthError(rawMessage);
+      }
     }
     setSigningIn(false);
   };

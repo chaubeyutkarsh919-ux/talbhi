@@ -1,14 +1,24 @@
 import { initializeApp } from 'firebase/app';
 import { initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { connectAuthEmulator, getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { getDatabase, type Database } from 'firebase/database';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
+if (typeof window !== 'undefined' && window.location.hostname === '0.0.0.0') {
+  const nextUrl = new URL(window.location.href);
+  nextUrl.hostname = 'localhost';
+  window.location.replace(nextUrl.toString());
+}
+
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+const authEmulatorUrl = (import.meta.env.VITE_FIREBASE_AUTH_EMULATOR_URL || '').trim();
+if (authEmulatorUrl) {
+  connectAuthEmulator(auth, authEmulatorUrl, { disableWarnings: true });
+}
 export const storage = getStorage(app);
 export const googleProvider = new GoogleAuthProvider();
 export const adminGoogleProvider = new GoogleAuthProvider();

@@ -1275,7 +1275,7 @@ async function startServer() {
   httpServer.listen(port, '0.0.0.0', () => {
     const envConfigured = getEnvAdminPasscode().length > 0;
     console.log(
-      `[TALBHI] Server listening on http://0.0.0.0:${port} (adminPasscodeEnv=${envConfigured ? 'configured' : 'first-run-setup'})`
+      `[TALBHI] Server listening on http://localhost:${port} (bound 0.0.0.0:${port}, adminPasscodeEnv=${envConfigured ? 'configured' : 'first-run-setup'})`
     );
   });
 }
