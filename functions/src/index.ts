@@ -3,7 +3,33 @@ import { getAuth } from 'firebase-admin/auth';
 import { getDatabase } from 'firebase-admin/database';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
-import { HttpsError, onCall } from 'firebase-functions/v2/https';
+import { HttpsError, onCall, onRequest } from 'firebase-functions/v2/https';
+import { defineSecret } from 'firebase-functions/params';
+import { createFirebasePaymentStore } from './firebasePaymentStore.js';
+import {
+  PaymentServiceError,
+  createHttpRazorpayClient,
+  handleCreatePaymentOrder,
+  handleGetPaymentStatus,
+  handleInitiateRefund,
+  handleRazorpayWebhook,
+  handleVerifyPayment,
+} from './payments.js';
+
+const RAZORPAY_KEY_ID = defineSecret('RAZORPAY_KEY_ID');
+const RAZORPAY_KEY_SECRET = defineSecret('RAZORPAY_KEY_SECRET');
+const RAZORPAY_WEBHOOK_SECRET = defineSecret('RAZORPAY_WEBHOOK_SECRET');
+
+function mapPaymentErrorToHttpsError(err: unknown): HttpsError {
+  if (err instanceof HttpsError) return err;
+  if (err instanceof PaymentServiceError) {
+    return new HttpsError(err.code, err.message);
+  }
+  return new HttpsError(
+    'internal',
+    err instanceof Error ? err.message : 'Payment operation failed.'
+  );
+}
 
 const app = getApps().length > 0 ? getApp() : initializeApp();
 const FIRESTORE_DB_ID =
@@ -254,3 +280,130 @@ export const getSignedProofUrl = onCall({ enforceAppCheck: true }, async (reques
 
   return { signedUrl, expiresAt };
 });
+
+export const createPaymentOrder = onCall(
+  { secrets: [RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET] },
+  async (request) => {
+    const caller = assertVerifiedCaller(request);
+    try {
+      const store = createFirebasePaymentStore(app, FIRESTORE_DB_ID);
+      const gateway = createHttpRazorpayClient({
+        keyId: RAZORPAY_KEY_ID.value().trim(),
+        keySecret: RAZORPAY_KEY_SECRET.value().trim(),
+      });
+      return await handleCreatePaymentOrder({
+        caller: {
+          uid: caller.uid,
+          email: String(caller.token.email || ''),
+          name: String(caller.token.name || ''),
+          emailVerified: caller.token.email_verified === true,
+        },
+        input: (request.data || {}) as Record<string, unknown>,
+        keyId: RAZORPAY_KEY_ID.value().trim(),
+        store,
+        gateway,
+      });
+    } catch (err) {
+      throw mapPaymentErrorToHttpsError(err);
+    }
+  }
+);
+
+export const verifyPayment = onCall(
+  { secrets: [RAZORPAY_KEY_SECRET] },
+  async (request) => {
+    const caller = assertVerifiedCaller(request);
+    try {
+      const store = createFirebasePaymentStore(app, FIRESTORE_DB_ID);
+      return await handleVerifyPayment({
+        caller: {
+          uid: caller.uid,
+          emailVerified: caller.token.email_verified === true,
+        },
+        input: (request.data || {}) as Record<string, unknown>,
+        keySecret: RAZORPAY_KEY_SECRET.value().trim(),
+        store,
+      });
+    } catch (err) {
+      throw mapPaymentErrorToHttpsError(err);
+    }
+  }
+);
+
+export const getPaymentStatus = onCall(async (request) => {
+  const caller = assertVerifiedCaller(request);
+  try {
+    const store = createFirebasePaymentStore(app, FIRESTORE_DB_ID);
+    return await handleGetPaymentStatus({
+      caller: {
+        uid: caller.uid,
+        emailVerified: caller.token.email_verified === true,
+        isAdmin: hasAdminAccess(caller.token),
+      },
+      input: (request.data || {}) as Record<string, unknown>,
+      store,
+    });
+  } catch (err) {
+    throw mapPaymentErrorToHttpsError(err);
+  }
+});
+
+export const initiateRefund = onCall(
+  { secrets: [RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET] },
+  async (request) => {
+    const caller = assertAdminCaller(request);
+    try {
+      const store = createFirebasePaymentStore(app, FIRESTORE_DB_ID);
+      const gateway = createHttpRazorpayClient({
+        keyId: RAZORPAY_KEY_ID.value().trim(),
+        keySecret: RAZORPAY_KEY_SECRET.value().trim(),
+      });
+      return await handleInitiateRefund({
+        caller: {
+          uid: caller.uid,
+          email: String(caller.token.email || ''),
+          emailVerified: caller.token.email_verified === true,
+          isAdmin: hasAdminAccess(caller.token),
+        },
+        input: (request.data || {}) as Record<string, unknown>,
+        store,
+        gateway,
+      });
+    } catch (err) {
+      throw mapPaymentErrorToHttpsError(err);
+    }
+  }
+);
+
+export const razorpayWebhook = onRequest(
+  { secrets: [RAZORPAY_WEBHOOK_SECRET] },
+  async (req, res) => {
+    if (req.method !== 'POST') {
+      res.status(405).json({ ok: false, error: 'Method Not Allowed' });
+      return;
+    }
+
+    const signature = String(req.headers['x-razorpay-signature'] || '');
+    const eventIdHeader = String(req.headers['x-razorpay-event-id'] || '');
+    const rawBody = req.rawBody;
+
+    if (!rawBody) {
+      res.status(400).json({ ok: false, error: 'Raw request body is required.' });
+      return;
+    }
+
+    try {
+      const store = createFirebasePaymentStore(app, FIRESTORE_DB_ID);
+      const result = await handleRazorpayWebhook({
+        rawBody,
+        signature,
+        eventIdHeader,
+        webhookSecret: RAZORPAY_WEBHOOK_SECRET.value().trim(),
+        store,
+      });
+      res.status(result.statusCode).json(result.body);
+    } catch {
+      res.status(500).json({ ok: false, error: 'Webhook processing failed.' });
+    }
+  }
+);

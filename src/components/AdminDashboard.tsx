@@ -46,6 +46,12 @@ import {
 import { queueDeliveryMessageInBatch } from '../lib/deliveryMessages';
 import { isSafeImageUrl } from '../lib/imageUpload';
 import {
+  callInitiateRefund,
+  formatPaymentStatusLabel,
+  getPaymentStatusTone,
+  subscribeOrderPaymentRecord,
+} from '../lib/paymentClient';
+import {
   saveAdminNote,
   subscribeAdminNote,
   syncOrderPatchToRtdb,
@@ -66,6 +72,8 @@ import type {
   DeliveryMessage,
   DeliveryProofRecord,
   OrderRecord,
+  PaymentStatus,
+  PaymentTransactionSummary,
   SiteMessagingConfig,
   UserProfile,
   UserRole,
@@ -126,6 +134,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [adminNoteDraft, setAdminNoteDraft] = useState('');
   const [savingAdminNote, setSavingAdminNote] = useState(false);
   const [adminNoteSavedAt, setAdminNoteSavedAt] = useState<unknown>(null);
+
+  // Live payment record & refund state for inspected order
+  const [inspectedPayment, setInspectedPayment] = useState<{
+    paymentStatus: PaymentStatus | null;
+    paymentId: string | null;
+    transaction: PaymentTransactionSummary | null;
+  }>({ paymentStatus: null, paymentId: null, transaction: null });
+  const [refundBusy, setRefundBusy] = useState(false);
 
   // Server-backed Security & Sessions state
   const [securityOverview, setSecurityOverview] = useState<AdminOverviewData | null>(null);
@@ -199,13 +215,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (!inspectOrderId) {
       setAdminNoteDraft('');
       setAdminNoteSavedAt(null);
+      setInspectedPayment({ paymentStatus: null, paymentId: null, transaction: null });
       return;
     }
-    const unsub = subscribeAdminNote(inspectOrderId, (noteDoc) => {
+    const unsubNote = subscribeAdminNote(inspectOrderId, (noteDoc) => {
       setAdminNoteDraft(noteDoc?.note || '');
       setAdminNoteSavedAt(noteDoc?.updatedAt || null);
     });
-    return () => unsub();
+    const unsubPayment = subscribeOrderPaymentRecord(inspectOrderId, setInspectedPayment);
+    return () => {
+      unsubNote();
+      unsubPayment();
+    };
   }, [inspectOrderId]);
 
   const deliveryPartners = useMemo(
@@ -422,6 +443,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setAdminError(err instanceof Error ? err.message : 'Unable to save private admin note.');
     } finally {
       setSavingAdminNote(false);
+    }
+  };
+
+  const handleInitiateOrderRefund = async () => {
+    if (!inspectedOrder || !inspectedPayment.paymentId) return;
+    setAdminError(null);
+    setAdminStatusMsg(null);
+    setRefundBusy(true);
+    try {
+      const res = await callInitiateRefund({
+        paymentId: inspectedPayment.paymentId,
+        orderId: inspectedOrder.orderId,
+        reason: `Administrator refund for ${inspectedOrder.orderId}`,
+      });
+      setInspectedPayment({
+        paymentStatus: res.status,
+        paymentId: res.paymentId,
+        transaction: res,
+      });
+      setAdminStatusMsg(
+        `Refund ${res.refundId || ''} initiated for ${inspectedOrder.orderId} (${res.status}).`
+      );
+    } catch (err) {
+      setAdminError(err instanceof Error ? err.message : 'Unable to initiate Razorpay refund.');
+    } finally {
+      setRefundBusy(false);
     }
   };
 
@@ -1539,6 +1586,48 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       ? formatDateTime(inspectedOrder.delivered_at)
                       : 'Pending'}
                   </p>
+                  {(inspectedPayment.paymentStatus || inspectedPayment.transaction) && (
+                    <div className="pt-2 mt-2 border-t border-stone-200 dark:border-stone-800 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-stone-800 dark:text-stone-200">
+                          Gateway Status
+                        </span>
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border ${getPaymentStatusTone(
+                            inspectedPayment.paymentStatus
+                          )}`}
+                        >
+                          {formatPaymentStatusLabel(inspectedPayment.paymentStatus)}
+                        </span>
+                      </div>
+                      {inspectedPayment.transaction?.paymentId && (
+                        <p className="font-mono text-[11px] text-stone-500 dark:text-stone-400 truncate">
+                          Tx: {inspectedPayment.transaction.paymentId}
+                        </p>
+                      )}
+                      {inspectedPayment.transaction?.razorpayPaymentId && (
+                        <p className="font-mono text-[11px] text-stone-500 dark:text-stone-400 truncate">
+                          Razorpay: {inspectedPayment.transaction.razorpayPaymentId}
+                        </p>
+                      )}
+                      {inspectedPayment.transaction?.refundId && (
+                        <p className="font-mono text-[11px] text-stone-600 dark:text-stone-300 truncate">
+                          Refund ID: {inspectedPayment.transaction.refundId}
+                        </p>
+                      )}
+                      {inspectedPayment.paymentStatus === 'PAID' &&
+                        inspectedPayment.transaction?.razorpayPaymentId && (
+                          <button
+                            type="button"
+                            disabled={refundBusy}
+                            onClick={() => void handleInitiateOrderRefund()}
+                            className="mt-1 min-h-[34px] px-3 py-1.5 rounded-lg border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 font-semibold disabled:opacity-50"
+                          >
+                            {refundBusy ? 'Initiating Refund...' : 'Initiate Razorpay Refund'}
+                          </button>
+                        )}
+                    </div>
+                  )}
                 </div>
               </div>
 

@@ -3,6 +3,7 @@ import { initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check';
 import { connectAuthEmulator, getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { getDatabase, type Database } from 'firebase/database';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { connectFunctionsEmulator, getFunctions } from 'firebase/functions';
 import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -18,6 +19,16 @@ export const auth = getAuth(app);
 const authEmulatorUrl = (import.meta.env.VITE_FIREBASE_AUTH_EMULATOR_URL || '').trim();
 if (authEmulatorUrl) {
   connectAuthEmulator(auth, authEmulatorUrl, { disableWarnings: true });
+}
+export const functions = getFunctions(app);
+const functionsEmulatorUrl = (import.meta.env.VITE_FIREBASE_FUNCTIONS_EMULATOR_URL || '').trim();
+if (functionsEmulatorUrl) {
+  try {
+    const parsed = new URL(functionsEmulatorUrl);
+    connectFunctionsEmulator(functions, parsed.hostname, Number(parsed.port || 5001));
+  } catch {
+    // Ignore malformed emulator URL
+  }
 }
 export const storage = getStorage(app);
 export const googleProvider = new GoogleAuthProvider();

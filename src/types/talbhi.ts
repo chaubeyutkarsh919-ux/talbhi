@@ -106,6 +106,35 @@ export type OrderStatus =
 
 export type PaymentMethod = 'card' | 'upi_instant' | 'cash_on_delivery';
 
+export type PaymentStatus =
+  | 'CREATED'
+  | 'PENDING'
+  | 'PAID'
+  | 'FAILED'
+  | 'CANCELLED'
+  | 'REFUND_PENDING'
+  | 'REFUNDED';
+
+export interface PaymentTransactionSummary {
+  paymentId: string;
+  orderId: string;
+  razorpayOrderId: string;
+  razorpayPaymentId: string;
+  amount: number;
+  amountRupees: number;
+  subtotal: number;
+  exciseTax: number;
+  deliveryFee: number;
+  currency: 'INR';
+  status: PaymentStatus;
+  refundId?: string | null;
+  failureReason?: string | null;
+  createdAt: number;
+  updatedAt: number;
+  verifiedAt?: number | null;
+  refundedAt?: number | null;
+}
+
 export interface OrderLineItem {
   productId: string;
   name: string;
@@ -161,6 +190,10 @@ export interface OrderRecord {
   total: number;
   total_amount?: number;
   paymentMethod: PaymentMethod;
+  paymentStatus?: PaymentStatus;
+  paymentId?: string;
+  razorpayOrderId?: string;
+  customerUid?: string;
   deliveryPin: string;
   status: OrderStatus;
   progressPct: number;

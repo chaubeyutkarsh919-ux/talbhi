@@ -1,0 +1,283 @@
+import type { App } from 'firebase-admin/app';
+import { getDatabase } from 'firebase-admin/database';
+import { getFirestore } from 'firebase-admin/firestore';
+import type {
+  AuthoritativeProduct,
+  IdempotencyRecord,
+  PaymentRecord,
+  PaymentStatus,
+  PaymentStoreAdapter,
+} from './payments.js';
+
+export function createFirebasePaymentStore(
+  app: App,
+  firestoreDatabaseId: string
+): PaymentStoreAdapter {
+  const rtdb = getDatabase(app);
+  const firestore = getFirestore(app, firestoreDatabaseId);
+
+  return {
+    async getProduct(productId: string): Promise<AuthoritativeProduct | null> {
+      try {
+        const rtdbSnap = await rtdb.ref(`products/${productId}`).get();
+        if (rtdbSnap.exists()) {
+          const data = rtdbSnap.val() as Record<string, unknown>;
+          return {
+            id: String(data.id || productId),
+            name: String(data.name || ''),
+            price: Number(data.price),
+            isActive: data.isActive !== false,
+            stockCount:
+              typeof data.stockCount === 'number' ? data.stockCount : undefined,
+          };
+        }
+      } catch {
+        // Fall through to Firestore lookup
+      }
+
+      try {
+        const fsSnap = await firestore.doc(`products/${productId}`).get();
+        if (fsSnap.exists) {
+          const data = fsSnap.data() as Record<string, unknown>;
+          const invSnap = await firestore.doc(`inventory/${productId}`).get();
+          const stockCount = invSnap.exists
+            ? Number((invSnap.data() as Record<string, unknown>).stockCount)
+            : typeof data.stockCount === 'number'
+              ? data.stockCount
+              : undefined;
+          return {
+            id: String(data.id || productId),
+            name: String(data.name || ''),
+            price: Number(data.price),
+            isActive: data.isActive !== false,
+            stockCount: Number.isFinite(stockCount) ? stockCount : undefined,
+          };
+        }
+      } catch {
+        // Fall through to default catalog
+      }
+
+      try {
+        const invSnap = await firestore.doc(`inventory/${productId}`).get();
+        if (invSnap.exists) {
+          const stockCount = Number((invSnap.data() as Record<string, unknown>).stockCount);
+          if (Number.isFinite(stockCount)) {
+            return {
+              id: productId,
+              name: '',
+              price: NaN,
+              isActive: true,
+              stockCount,
+            };
+          }
+        }
+      } catch {
+        // Ignore if inventory doc absent
+      }
+
+      return null;
+    },
+
+    async getPayment(paymentId: string): Promise<PaymentRecord | null> {
+      const snap = await rtdb.ref(`payments/${paymentId}`).get();
+      return snap.exists() ? (snap.val() as PaymentRecord) : null;
+    },
+
+    async getPaymentByOrderId(orderId: string): Promise<PaymentRecord | null> {
+      const idxSnap = await rtdb.ref(`paymentByOrder/${orderId}`).get();
+      if (idxSnap.exists()) {
+        const pid = String(idxSnap.val() || '');
+        if (pid) {
+          const rec = await this.getPayment(pid);
+          if (rec) return rec;
+        }
+      }
+      const querySnap = await rtdb
+        .ref('payments')
+        .orderByChild('orderId')
+        .equalTo(orderId)
+        .limitToFirst(1)
+        .get();
+      if (!querySnap.exists()) return null;
+      const val = querySnap.val() as Record<string, PaymentRecord>;
+      return Object.values(val)[0] || null;
+    },
+
+    async getPaymentByRazorpayOrderId(razorpayOrderId: string): Promise<PaymentRecord | null> {
+      const idxSnap = await rtdb.ref(`paymentByRazorpayOrder/${razorpayOrderId}`).get();
+      if (idxSnap.exists()) {
+        const pid = String(idxSnap.val() || '');
+        if (pid) {
+          const rec = await this.getPayment(pid);
+          if (rec) return rec;
+        }
+      }
+      const querySnap = await rtdb
+        .ref('payments')
+        .orderByChild('razorpayOrderId')
+        .equalTo(razorpayOrderId)
+        .limitToFirst(1)
+        .get();
+      if (!querySnap.exists()) return null;
+      const val = querySnap.val() as Record<string, PaymentRecord>;
+      return Object.values(val)[0] || null;
+    },
+
+    async savePayment(record: PaymentRecord): Promise<void> {
+      await rtdb.ref(`payments/${record.paymentId}`).set(record);
+      if (record.orderId) {
+        await rtdb.ref(`paymentByOrder/${record.orderId}`).set(record.paymentId);
+      }
+      if (record.razorpayOrderId) {
+        await rtdb.ref(`paymentByRazorpayOrder/${record.razorpayOrderId}`).set(record.paymentId);
+      }
+    },
+
+    async updatePayment(paymentId: string, patch: Partial<PaymentRecord>): Promise<PaymentRecord> {
+      const cleanPatch: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(patch)) {
+        if (v !== undefined) cleanPatch[k] = v;
+      }
+      await rtdb.ref(`payments/${paymentId}`).update(cleanPatch);
+      const snap = await rtdb.ref(`payments/${paymentId}`).get();
+      const updated = snap.val() as PaymentRecord;
+      if (updated?.razorpayOrderId) {
+        await rtdb.ref(`paymentByRazorpayOrder/${updated.razorpayOrderId}`).set(paymentId);
+      }
+      if (updated?.orderId) {
+        await rtdb.ref(`paymentByOrder/${updated.orderId}`).set(paymentId);
+      }
+      return updated;
+    },
+
+    async transitionPaymentStatus(
+      paymentId: string,
+      allowedFrom: PaymentStatus[],
+      patch: Partial<PaymentRecord> & { status: PaymentStatus }
+    ): Promise<{ updated: boolean; record: PaymentRecord | null }> {
+      let didUpdate = false;
+      const result = await rtdb.ref(`payments/${paymentId}`).transaction((current) => {
+        if (!current || typeof current !== 'object') {
+          return current;
+        }
+        const rec = current as PaymentRecord;
+        if (!allowedFrom.includes(rec.status)) {
+          didUpdate = false;
+          return; // Abort transaction without modifying record
+        }
+        didUpdate = true;
+        const cleanPatch: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(patch)) {
+          if (v !== undefined) cleanPatch[k] = v;
+        }
+        return {
+          ...rec,
+          ...cleanPatch,
+        };
+      });
+
+      const finalRecord = result.snapshot.exists()
+        ? (result.snapshot.val() as PaymentRecord)
+        : null;
+      return {
+        updated: didUpdate && result.committed,
+        record: finalRecord,
+      };
+    },
+
+    async getIdempotencyRecord(
+      customerUid: string,
+      idempotencyKey: string
+    ): Promise<IdempotencyRecord | null> {
+      const snap = await rtdb.ref(`paymentIdempotency/${customerUid}/${idempotencyKey}`).get();
+      return snap.exists() ? (snap.val() as IdempotencyRecord) : null;
+    },
+
+    async saveIdempotencyRecord(record: IdempotencyRecord): Promise<void> {
+      await rtdb
+        .ref(`paymentIdempotency/${record.customerUid}/${record.idempotencyKey}`)
+        .set(record);
+    },
+
+    async updateOrderPaymentMetadata(params): Promise<void> {
+      const orderItemsMap: Record<string, unknown> = {};
+      params.items.forEach((item, idx) => {
+        const itemId = `item_${idx + 1}_${item.productId}`.slice(0, 64);
+        orderItemsMap[itemId] = {
+          id: itemId,
+          order_id: params.orderId,
+          customer_id: params.customerUid,
+          product_id: item.productId,
+          product_name: item.name.slice(0, 120),
+          quantity: item.quantity,
+          unit_price: item.unitPrice,
+        };
+      });
+
+      await rtdb.ref(`orders/${params.orderId}`).transaction((current) => {
+        const existing =
+          current && typeof current === 'object'
+            ? (current as Record<string, unknown>)
+            : {};
+        const meta = params.orderMetadata || {};
+        return {
+          ...existing,
+          orderId: params.orderId,
+          userId: existing.userId || params.customerUid,
+          customer_id: existing.customer_id || params.customerUid,
+          customerUid: existing.customerUid || params.customerUid,
+          customerName: existing.customerName || meta.customerName || 'TALBHI Customer',
+          receiverPhone: existing.receiverPhone || meta.receiverPhone || '',
+          deliveryAddress: existing.deliveryAddress || meta.deliveryAddress || '',
+          deliveryInstructions:
+            existing.deliveryInstructions || meta.deliveryInstructions || '',
+          courierName: existing.courierName || 'Pending Assignment',
+          courierVehicle: existing.courierVehicle || 'Awaiting Partner Dispatch',
+          status: existing.status || 'confirmed',
+          total: existing.total || params.total,
+          orderItems: existing.orderItems || orderItemsMap,
+          paymentStatus: params.paymentStatus,
+          paymentId: params.paymentId,
+          razorpayOrderId: params.razorpayOrderId,
+          createdAt: existing.createdAt || Date.now(),
+          updatedAt: Date.now(),
+        };
+      });
+    },
+
+    async claimWebhookEvent(eventKey: string): Promise<boolean> {
+      const result = await rtdb.ref(`webhookEvents/${eventKey}`).transaction((current) => {
+        if (current !== null) {
+          return; // Already processed
+        }
+        return {
+          processedAt: Date.now(),
+        };
+      });
+      return result.committed;
+    },
+
+    async appendPaymentAuditLog(entry): Promise<void> {
+      const logId = `paylog_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      const logEntry = {
+        id: logId,
+        event: entry.event,
+        actorUid: entry.actorUid,
+        role: 'PAYMENT_SERVICE',
+        outcome: entry.outcome,
+        detail: entry.detail,
+        timestamp: Date.now(),
+      };
+      try {
+        await rtdb.ref(`adminLogs/${logId}`).set(logEntry);
+      } catch {
+        // Non-fatal
+      }
+      try {
+        await firestore.doc(`adminLogs/${logId}`).set(logEntry);
+      } catch {
+        // Non-fatal
+      }
+    },
+  };
+}

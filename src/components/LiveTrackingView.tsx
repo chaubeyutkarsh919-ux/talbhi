@@ -15,6 +15,11 @@ import {
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { isSafeImageUrl } from '../lib/imageUpload';
+import {
+  formatPaymentStatusLabel,
+  getPaymentStatusTone,
+  subscribeOrderPaymentRecord,
+} from '../lib/paymentClient';
 import { syncOrderPatchToRtdb } from '../lib/rtdbSync';
 import {
   CanonicalOrderStatus,
@@ -25,7 +30,13 @@ import {
 import { DeliveryChatPanel } from './DeliveryChatPanel';
 import { DeliveryMapTracker } from './DeliveryMapTracker';
 import { ProofImage } from './ProofImage';
-import type { DeliveryProofRecord, OrderRecord, SiteMessagingConfig } from '../types/talbhi';
+import type {
+  DeliveryProofRecord,
+  OrderRecord,
+  PaymentStatus,
+  PaymentTransactionSummary,
+  SiteMessagingConfig,
+} from '../types/talbhi';
 
 interface LiveTrackingViewProps {
   order: OrderRecord | null;
@@ -71,6 +82,19 @@ export const LiveTrackingView: React.FC<LiveTrackingViewProps> = ({
   const [updating, setUpdating] = useState(false);
   const [proofRecord, setProofRecord] = useState<DeliveryProofRecord | null>(null);
   const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [orderPaymentInfo, setOrderPaymentInfo] = useState<{
+    paymentStatus: PaymentStatus | null;
+    paymentId: string | null;
+    transaction: PaymentTransactionSummary | null;
+  }>({ paymentStatus: null, paymentId: null, transaction: null });
+
+  useEffect(() => {
+    if (!order?.orderId || !currentUserUid) {
+      setOrderPaymentInfo({ paymentStatus: null, paymentId: null, transaction: null });
+      return;
+    }
+    return subscribeOrderPaymentRecord(order.orderId, setOrderPaymentInfo);
+  }, [order?.orderId, currentUserUid]);
 
   useEffect(() => {
     if (!order?.orderId || !currentUserUid) {
@@ -482,10 +506,54 @@ export const LiveTrackingView: React.FC<LiveTrackingViewProps> = ({
                 </span>
               </div>
               <div className="flex justify-between text-sm font-semibold text-stone-900 dark:text-stone-100 pt-1.5">
-                <span>Total Paid ({order.paymentMethod.replace(/_/g, ' ')})</span>
+                <span>Total ({order.paymentMethod.replace(/_/g, ' ')})</span>
                 <span className="font-mono tabular-nums">₹{order.total.toFixed(2)}</span>
               </div>
             </div>
+
+            {(orderPaymentInfo.paymentStatus || orderPaymentInfo.transaction) && (
+              <div className="pt-3 border-t border-stone-200 dark:border-stone-800 space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-stone-800 dark:text-stone-200">
+                    Payment Status
+                  </span>
+                  <span
+                    className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border ${getPaymentStatusTone(
+                      orderPaymentInfo.paymentStatus
+                    )}`}
+                  >
+                    {formatPaymentStatusLabel(orderPaymentInfo.paymentStatus)}
+                  </span>
+                </div>
+
+                {orderPaymentInfo.transaction && (
+                  <dl className="p-3 rounded-xl bg-stone-50 dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-1">
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-stone-500 dark:text-stone-400">Payment ID</dt>
+                      <dd className="font-mono text-stone-800 dark:text-stone-200 truncate">
+                        {orderPaymentInfo.transaction.paymentId}
+                      </dd>
+                    </div>
+                    {orderPaymentInfo.transaction.razorpayPaymentId && (
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-stone-500 dark:text-stone-400">Razorpay Ref</dt>
+                        <dd className="font-mono text-stone-800 dark:text-stone-200 truncate">
+                          {orderPaymentInfo.transaction.razorpayPaymentId}
+                        </dd>
+                      </div>
+                    )}
+                    {orderPaymentInfo.transaction.refundId && (
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-stone-500 dark:text-stone-400">Refund ID</dt>
+                        <dd className="font-mono text-stone-800 dark:text-stone-200 truncate">
+                          {orderPaymentInfo.transaction.refundId}
+                        </dd>
+                      </div>
+                    )}
+                  </dl>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>
