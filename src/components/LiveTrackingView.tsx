@@ -95,6 +95,15 @@ export const LiveTrackingView: React.FC<LiveTrackingViewProps> = ({
     return () => unsub();
   }, [order?.orderId, currentUserUid]);
 
+  useEffect(() => {
+    if (!lightboxOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightboxOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lightboxOpen]);
+
   const canonicalStatus = useMemo(
     () => (order ? normalizeOrderStatus(order.status) : 'confirmed'),
     [order?.status]
@@ -148,13 +157,13 @@ export const LiveTrackingView: React.FC<LiveTrackingViewProps> = ({
   }
 
   return (
-    <section className="max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <p className="text-xs text-stone-500 dark:text-stone-400 font-mono tabular-nums">
+    <section className="max-w-7xl mx-auto px-4 sm:px-6 py-5 sm:py-8 space-y-4 sm:space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
+        <div className="min-w-0">
+          <p className="text-xs text-stone-500 dark:text-stone-400 font-mono tabular-nums truncate">
             Order {order.orderId} · Placed {formatDateTime(order.createdAt)}
           </p>
-          <h2 className="text-2xl sm:text-3xl font-semibold text-stone-900 dark:text-stone-100 mt-1">
+          <h2 className="text-xl sm:text-3xl font-semibold text-stone-900 dark:text-stone-100 mt-1">
             {canonicalStatus === 'delivered'
               ? 'Delivered & Confirmed'
               : canonicalStatus === 'cancelled'
@@ -330,7 +339,7 @@ export const LiveTrackingView: React.FC<LiveTrackingViewProps> = ({
             <div className="pt-4 border-t border-stone-800 text-xs text-stone-300 space-y-1.5">
               <div className="flex items-start gap-2">
                 <MapPin className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                <div className="space-y-0.5">
+                <div className="space-y-0.5 min-w-0 break-words">
                   <p className="text-white font-semibold">
                     {order.addressLabel || 'Delivery Address'} · {order.houseFlatNo}
                     {order.floor ? `, ${order.floor}` : ''}

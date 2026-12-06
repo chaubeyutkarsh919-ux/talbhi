@@ -1,3 +1,4 @@
+import type { DeliveryProofRecord, OrderRecord, UserProfile } from '../types/talbhi';
 import { auth } from './firebase';
 
 export type ServerRole = 'ADMIN' | 'CUSTOMER' | 'DELIVERY_PARTNER';
@@ -165,6 +166,15 @@ export async function logoutAdminSession(): Promise<void> {
 
 export async function fetchAdminOverview(): Promise<AdminOverviewData> {
   return apiRequest('/api/admin/overview', { method: 'GET' });
+}
+
+export async function fetchAdminDashboardData(): Promise<{
+  source: 'firestore' | 'rtdb';
+  orders: OrderRecord[];
+  users: UserProfile[];
+  proofs: DeliveryProofRecord[];
+}> {
+  return apiRequest('/api/admin/dashboard-data', { method: 'GET' });
 }
 
 export async function fetchAdminSecurityAudit(): Promise<{

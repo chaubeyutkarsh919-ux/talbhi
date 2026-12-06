@@ -15,6 +15,7 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     scroll-behavior: smooth;
+    overflow-x: clip;
   }
 
   html.dark {
@@ -26,7 +27,7 @@
     margin: 0;
     background-color: #f8f7f4;
     color: #141413;
-    overflow-x: hidden;
+    overflow-x: clip;
   }
 
   html.dark body {
@@ -38,6 +39,25 @@
   h1, h2, h3, .font-display {
     font-family: var(--font-display);
   }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid #b45309;
+    outline-offset: 2px;
+  }
+
+  html.dark button:focus-visible,
+  html.dark a:focus-visible,
+  html.dark input:focus-visible,
+  html.dark select:focus-visible,
+  html.dark textarea:focus-visible,
+  html.dark [tabindex]:focus-visible {
+    outline-color: #fbbf24;
+  }
 }
 
 .tabular-nums {
@@ -46,6 +66,10 @@
 
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pb-mobile-nav {
+  padding-bottom: calc(5rem + env(safe-area-inset-bottom, 0px));
 }
 
 .no-scrollbar {

@@ -52,6 +52,7 @@ import { ThemeSwitcher } from './components/ThemeSwitcher';
 import { SoapFloodRim } from './components/SoapFloodRim';
 import { useThemePreference } from './hooks/useThemePreference';
 import {
+  fetchAdminDashboardData,
   fetchAdminSessionStatus,
   logoutBackendSessions,
   refreshFirebaseIdTokenClaims,
@@ -172,6 +173,8 @@ function TalbhiShell() {
   const [adminOrders, setAdminOrders] = useState<OrderRecord[]>([]);
   const [adminUsers, setAdminUsers] = useState<UserProfile[]>([]);
   const [adminProofs, setAdminProofs] = useState<DeliveryProofRecord[]>([]);
+  const [adminDataError, setAdminDataError] = useState<string | null>(null);
+  const [adminSyncNonce, setAdminSyncNonce] = useState(0);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
 
   const [cart, setCart] = useState<CartItem[]>([]);
@@ -614,25 +617,57 @@ function TalbhiShell() {
       setAdminOrders([]);
       setAdminUsers([]);
       setAdminProofs([]);
+      setAdminDataError(null);
       return;
     }
+
+    let cancelled = false;
+    let fallbackRequested = false;
+
+    const sortOrders = (list: OrderRecord[]) => {
+      list.sort((a, b) => {
+        const diff = toMillis(b.createdAt) - toMillis(a.createdAt);
+        if (diff !== 0) return diff;
+        return a.orderId < b.orderId ? 1 : -1;
+      });
+      return list;
+    };
+
+    const loadAdminFallback = async () => {
+      if (fallbackRequested || cancelled) return;
+      fallbackRequested = true;
+      try {
+        const data = await fetchAdminDashboardData();
+        if (cancelled) return;
+        setAdminOrders(sortOrders([...data.orders]));
+        setAdminUsers([...data.users].sort((a, b) => (a.name || '').localeCompare(b.name || '')));
+        setAdminProofs(
+          [...data.proofs].sort((a, b) => toMillis(b.uploaded_at) - toMillis(a.uploaded_at))
+        );
+        setAdminDataError(null);
+      } catch {
+        if (cancelled) return;
+        setAdminDataError(
+          'Firestore blocked loading all orders and customer profiles (permission-denied). Deploy the updated firestore.rules to database "ai-studio-a1113fc9-4aaf-4435-abb1-5d93f9b2f6a8" or provision the Firebase admin custom claim (admin=true) for your account, then click Refresh.'
+        );
+      }
+    };
 
     const unsubAllOrders = onSnapshot(
       collection(db, 'orders'),
       (snapshot) => {
-        const list = snapshot.docs.map(
-          (d) => d.data({ serverTimestamps: 'estimate' }) as OrderRecord
+        const list = sortOrders(
+          snapshot.docs.map(
+            (d) => d.data({ serverTimestamps: 'estimate' }) as OrderRecord
+          )
         );
-        list.sort((a, b) => {
-          const diff = toMillis(b.createdAt) - toMillis(a.createdAt);
-          if (diff !== 0) return diff;
-          return a.orderId < b.orderId ? 1 : -1;
-        });
         setAdminOrders(list);
+        setAdminDataError(null);
       },
       (err) => {
         if ((err as { code?: string })?.code === 'permission-denied') {
           setAdminOrders([]);
+          void loadAdminFallback();
           return;
         }
         handleFirestoreError(err, OperationType.LIST, 'orders');
@@ -643,12 +678,13 @@ function TalbhiShell() {
       collection(db, 'users'),
       (snapshot) => {
         const list = snapshot.docs.map((d) => d.data() as UserProfile);
-        list.sort((a, b) => a.name.localeCompare(b.name));
+        list.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
         setAdminUsers(list);
       },
       (err) => {
         if ((err as { code?: string })?.code === 'permission-denied') {
           setAdminUsers([]);
+          void loadAdminFallback();
           return;
         }
         handleFirestoreError(err, OperationType.LIST, 'users');
@@ -667,6 +703,7 @@ function TalbhiShell() {
       (err) => {
         if ((err as { code?: string })?.code === 'permission-denied') {
           setAdminProofs([]);
+          void loadAdminFallback();
           return;
         }
         handleFirestoreError(err, OperationType.LIST, 'deliveryProofs');
@@ -674,11 +711,12 @@ function TalbhiShell() {
     );
 
     return () => {
+      cancelled = true;
       unsubAllOrders();
       unsubAllUsers();
       unsubAllProofs();
     };
-  }, [authReady, user, isServerAdminVerified]);
+  }, [authReady, user, isServerAdminVerified, adminSyncNonce]);
 
   // Strict route guard: blocks /admin, /admin/studio, and /delivery even if manually entered
   useEffect(() => {
@@ -864,7 +902,17 @@ function TalbhiShell() {
     setAdminOrders([]);
     setAdminUsers([]);
     setAdminProofs([]);
+    setAdminDataError(null);
     void refreshBackendAuthState(user);
+  };
+
+  const handleRetryAdminDataSync = async () => {
+    if (!user) return;
+    await refreshFirebaseIdTokenClaims();
+    const resolved = await resolveUserRoleFromClaims(user, true);
+    setTokenClaims(resolved.claims);
+    await refreshBackendAuthState(user);
+    setAdminSyncNonce((n) => n + 1);
   };
 
   const addToCart = (product: Product, qty = 1) => {
@@ -1003,8 +1051,10 @@ function TalbhiShell() {
     );
   }
 
+  const isAnyOverlayOpen = cartOpen || addressModalOpen || Boolean(selectedProduct);
+
   return (
-    <div className="min-h-screen flex flex-col bg-[#F8F7F4] dark:bg-[#111110] text-[#141413] dark:text-stone-100 pb-16 md:pb-0 transition-colors">
+    <div className="min-h-screen flex flex-col bg-[#F8F7F4] dark:bg-[#111110] text-[#141413] dark:text-stone-100 pb-mobile-nav md:pb-0 transition-colors">
       {quotaExceeded && (
         <div className="bg-amber-50 dark:bg-amber-950/70 border-b border-amber-200 dark:border-amber-800/70 text-amber-900 dark:text-amber-200 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
           <span>
@@ -1022,9 +1072,9 @@ function TalbhiShell() {
         </div>
       )}
 
-      {/* Top Bar Contract: Exactly 3 zones separated by gap-8 */}
-      <header className="sticky top-0 z-30 h-14 bg-[#F8F7F4]/92 dark:bg-[#111110]/92 backdrop-blur-md border-b border-stone-200 dark:border-stone-800">
-        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-8">
+      {/* Top Bar Contract: Header */}
+      <header className="sticky top-0 z-30 h-14 bg-[#F8F7F4]/95 dark:bg-[#111110]/95 backdrop-blur-md border-b border-stone-200/90 dark:border-stone-800">
+        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-3 sm:gap-6">
           {/* Zone 1: Single text element wordmark */}
           <button
             type="button"
@@ -1037,21 +1087,22 @@ function TalbhiShell() {
                     : 'catalog'
               )
             }
-            className="font-display text-xl font-bold tracking-tight text-stone-900 dark:text-stone-100 whitespace-nowrap shrink-0 text-left"
+            className="font-display text-xl font-bold tracking-tight text-stone-900 dark:text-stone-100 whitespace-nowrap shrink-0 text-left min-h-[40px] inline-flex items-center rounded-lg"
           >
             TALBHI
           </button>
 
-          {/* Zone 2: 4 concise single-line nav links */}
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-stone-600 dark:text-stone-400">
+          {/* Zone 2: Primary navigation links */}
+          <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-6 text-sm font-medium text-stone-600 dark:text-stone-400">
             {navItems.map((item) => (
               <button
                 key={item.id}
                 type="button"
+                aria-current={activeView === item.id ? 'page' : undefined}
                 onClick={() => navigateToView(item.id)}
-                className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                className={`min-h-[40px] py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
                   activeView === item.id
-                    ? 'border-stone-900 dark:border-stone-100 text-stone-900 dark:text-stone-100'
+                    ? 'border-stone-900 dark:border-stone-100 text-stone-900 dark:text-stone-100 font-semibold'
                     : 'border-transparent hover:text-stone-900 dark:hover:text-stone-100'
                 }`}
               >
@@ -1065,80 +1116,86 @@ function TalbhiShell() {
             <button
               type="button"
               onClick={() => setCartOpen(true)}
-              className="inline-flex items-center gap-2 min-h-[40px] px-4 py-1.5 rounded-xl bg-stone-900 text-white hover:bg-stone-800 dark:bg-stone-100 dark:text-stone-950 dark:hover:bg-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 tabular-nums"
+              aria-label={`Open shopping bag (${bagCount} ${bagCount === 1 ? 'item' : 'items'})`}
+              className="inline-flex items-center gap-2 min-h-[40px] px-3.5 sm:px-4 py-1.5 rounded-xl bg-stone-900 text-white hover:bg-stone-800 dark:bg-stone-100 dark:text-stone-950 dark:hover:bg-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 tabular-nums"
             >
-              <ShoppingBag className="w-4 h-4" />
+              <ShoppingBag className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span>Bag ({bagCount})</span>
             </button>
           </div>
         </div>
       </header>
 
-      {/* Secondary Account, Role & Theme Bar (below header fold) */}
-      <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 pt-3 flex flex-wrap items-center justify-between gap-3 text-xs text-stone-600 dark:text-stone-400">
-        {user ? (
-          <div className="flex items-center gap-2 min-w-0 flex-wrap">
-            <span className="truncate">Signed in as {user.email}</span>
-            <span aria-hidden="true">·</span>
-            <span className="text-amber-800 dark:text-amber-400 font-semibold whitespace-nowrap">
-              Role: {ROLE_LABELS[activeRole]}
-            </span>
-            <span aria-hidden="true">·</span>
-            <button
-              type="button"
-              onClick={() => navigateToView('addresses')}
-              className="text-stone-800 dark:text-stone-200 hover:underline font-medium whitespace-nowrap"
-            >
-              {addresses.length} {addresses.length === 1 ? 'Saved Address' : 'Saved Addresses'}
-            </button>
-          </div>
-        ) : (
-          <div className="flex items-center gap-2 min-w-0">
-            <span>Browsing as Guest</span>
-            {authError && (
-              <>
+      {/* Secondary Account, Role & Theme Strip */}
+      <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 pt-2.5 sm:pt-3">
+        <div className="bg-white/85 dark:bg-[#1A1918]/85 border border-stone-200/80 dark:border-stone-800 rounded-2xl px-3 py-1.5 sm:px-4 sm:py-2 flex items-center justify-between gap-2 text-xs text-stone-600 dark:text-stone-400">
+          {user ? (
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
+              <span className="truncate font-medium text-stone-800 dark:text-stone-200" title={user.email || undefined}>
+                {user.email}
+              </span>
+              <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 border border-amber-200/80 dark:border-amber-800/60 text-amber-800 dark:text-amber-300 font-semibold text-[11px] whitespace-nowrap shrink-0">
+                {ROLE_LABELS[activeRole]}
+              </span>
+              <button
+                type="button"
+                onClick={() => navigateToView('addresses')}
+                className="hidden sm:inline-flex items-center gap-1 text-stone-700 dark:text-stone-300 hover:text-stone-900 dark:hover:text-stone-100 hover:underline font-medium whitespace-nowrap shrink-0"
+              >
                 <span aria-hidden="true">·</span>
-                <span className="text-red-700 dark:text-red-400">{authError}</span>
-              </>
+                <span>
+                  {addresses.length} {addresses.length === 1 ? 'Address' : 'Addresses'}
+                </span>
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <span className="font-medium text-stone-700 dark:text-stone-300 truncate">Guest</span>
+              {authError && (
+                <span className="text-red-700 dark:text-red-400 truncate" title={authError}>
+                  · {authError}
+                </span>
+              )}
+            </div>
+          )}
+
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            <ThemeSwitcher
+              preference={themePreference}
+              resolvedTheme={resolvedTheme}
+              visualTheme={visualTheme}
+              isTransitioning={isThemeTransitioning}
+              onChange={setThemePreference}
+              compact
+            />
+
+            {user ? (
+              <button
+                type="button"
+                onClick={() => void handleSignOut()}
+                aria-label="Sign out"
+                className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-xl text-stone-600 hover:text-stone-900 hover:bg-stone-100 dark:text-stone-300 dark:hover:text-stone-100 dark:hover:bg-stone-800 transition-colors whitespace-nowrap"
+              >
+                <LogOut className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span className="hidden xs:inline sm:inline">Sign Out</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setGuestMode(false);
+                  if (typeof window !== 'undefined') {
+                    window.history.replaceState({ view: 'catalog' }, '', '/');
+                  }
+                  setActiveView('catalog');
+                }}
+                className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-xl font-medium text-amber-800 hover:text-amber-950 hover:bg-amber-50 dark:text-amber-400 dark:hover:text-amber-300 dark:hover:bg-amber-950/40 transition-colors whitespace-nowrap"
+              >
+                <LogIn className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Sign In</span>
+              </button>
             )}
           </div>
-        )}
-
-        <div className="flex items-center gap-3 flex-wrap">
-          <ThemeSwitcher
-            preference={themePreference}
-            resolvedTheme={resolvedTheme}
-            visualTheme={visualTheme}
-            isTransitioning={isThemeTransitioning}
-            onChange={setThemePreference}
-            compact
-          />
-
-          {user ? (
-            <button
-              type="button"
-              onClick={() => void handleSignOut()}
-              className="inline-flex items-center gap-1 text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100 py-1 whitespace-nowrap"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Sign Out</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setGuestMode(false);
-                if (typeof window !== 'undefined') {
-                  window.history.replaceState({ view: 'catalog' }, '', '/');
-                }
-                setActiveView('catalog');
-              }}
-              className="inline-flex items-center gap-1 font-medium text-amber-800 hover:text-amber-950 dark:text-amber-400 dark:hover:text-amber-300 py-1 whitespace-nowrap"
-            >
-              <LogIn className="w-3.5 h-3.5" />
-              <span>Sign In</span>
-            </button>
-          )}
         </div>
       </div>
 
@@ -1231,7 +1288,9 @@ function TalbhiShell() {
                 allOrders={adminOrders}
                 allUsers={adminUsers}
                 allProofs={adminProofs}
+                adminDataError={adminDataError}
                 messagingConfig={messagingConfig}
+                onRetryAdminDataSync={handleRetryAdminDataSync}
                 onAdminSessionEnded={handleAdminSessionEnded}
                 onOpenSiteStudio={() => navigateToView('admin_studio')}
               />
@@ -1247,66 +1306,81 @@ function TalbhiShell() {
         )}
       </main>
 
-      <footer className="border-t border-stone-200 dark:border-stone-800 bg-white dark:bg-[#1A1918] mt-12">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-stone-500 dark:text-stone-400">
+      <footer className="border-t border-stone-200 dark:border-stone-800 bg-white dark:bg-[#1A1918] mt-8 sm:mt-12">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-stone-600 dark:text-stone-400">
           <div className="space-y-1 max-w-2xl">
-            <p className="font-medium text-stone-800 dark:text-stone-200">
+            <p className="font-semibold text-stone-900 dark:text-stone-100">
               TALBHI · Express Tobacco Delivery &amp; Live Tracking
             </p>
-            <p>
+            <p className="leading-relaxed">
               STATUTORY WARNING: Smoking causes cancer and heart disease. Packed fresh from climate-sealed humidors and delivered with live GPS tracking.
             </p>
           </div>
-          <div className="flex items-center gap-4 whitespace-nowrap">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             {isAdminClaimVerified && (
               <>
                 <button
                   type="button"
                   onClick={() => navigateToView('admin')}
-                  className="hover:text-stone-900 dark:hover:text-stone-100 underline underline-offset-4"
+                  className="hover:text-stone-900 dark:hover:text-stone-100 underline underline-offset-4 whitespace-nowrap"
                 >
                   Operations Console
                 </button>
                 <button
                   type="button"
                   onClick={() => navigateToView('admin_studio')}
-                  className="hover:text-stone-900 dark:hover:text-stone-100 underline underline-offset-4"
+                  className="hover:text-stone-900 dark:hover:text-stone-100 underline underline-offset-4 whitespace-nowrap"
                 >
                   Site Studio
                 </button>
               </>
             )}
-            <p>© {new Date().getFullYear()} TALBHI Courier Ltd.</p>
+            <p className="whitespace-nowrap">© {new Date().getFullYear()} TALBHI Courier Ltd.</p>
           </div>
         </div>
       </footer>
 
       {/* Mobile Fixed Thumb-Zone Bottom Tab Bar */}
       <nav
-        aria-label="Mobile Navigation"
-        className={`md:hidden fixed bottom-0 left-0 right-0 z-40 h-14 pb-safe bg-white/95 dark:bg-[#1A1918]/95 backdrop-blur-md border-t border-stone-200 dark:border-stone-800 grid ${
-          navItems.length === 5 ? 'grid-cols-5' : 'grid-cols-4'
-        } items-center`}
+        aria-label="Mobile navigation"
+        aria-hidden={isAnyOverlayOpen}
+        className={`md:hidden fixed bottom-0 left-0 right-0 z-40 pb-safe bg-white/95 dark:bg-[#1A1918]/95 backdrop-blur-md border-t border-stone-200 dark:border-stone-800 shadow-[0_-4px_16px_rgba(20,20,19,0.06)] ${
+          isAnyOverlayOpen ? 'pointer-events-none' : ''
+        }`}
       >
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          const active = activeView === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => navigateToView(item.id)}
-              className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 ${
-                active
-                  ? 'text-stone-900 dark:text-stone-100 font-semibold'
-                  : 'text-stone-500 dark:text-stone-400'
-              }`}
-            >
-              <Icon className="w-5 h-5" />
-              <span className="text-[10px] tracking-tight">{item.short}</span>
-            </button>
-          );
-        })}
+        <div
+          className={`h-[60px] px-1.5 grid ${
+            navItems.length === 5 ? 'grid-cols-5' : 'grid-cols-4'
+          } items-center`}
+        >
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeView === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                tabIndex={isAnyOverlayOpen ? -1 : 0}
+                aria-current={active ? 'page' : undefined}
+                onClick={() => navigateToView(item.id)}
+                className={`relative min-h-[48px] mx-0.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                  active
+                    ? 'bg-stone-100/90 dark:bg-stone-800/80 text-stone-900 dark:text-stone-100 font-semibold'
+                    : 'text-stone-500 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`absolute top-0.5 w-6 h-0.5 rounded-full transition-opacity ${
+                    active ? 'bg-amber-700 dark:bg-amber-400 opacity-100' : 'opacity-0'
+                  }`}
+                />
+                <Icon className="w-[18px] h-[18px]" aria-hidden="true" />
+                <span className="text-[11px] leading-tight tracking-tight">{item.short}</span>
+              </button>
+            );
+          })}
+        </div>
       </nav>
 
       <ProductDetailSheet

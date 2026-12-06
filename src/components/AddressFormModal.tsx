@@ -119,6 +119,15 @@ export const AddressFormModal: React.FC<AddressFormModalProps> = ({
     }
   }, [open, editingAddress, user?.displayName, existingAddresses.length]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const toggleInstruction = (item: string) => {
@@ -280,10 +289,10 @@ export const AddressFormModal: React.FC<AddressFormModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-xl bg-white dark:bg-[#1A1918] rounded-t-3xl sm:rounded-2xl border border-stone-200 dark:border-stone-800 shadow-2xl max-h-[92vh] flex flex-col overflow-hidden"
+        className="w-full sm:max-w-xl bg-white dark:bg-[#1A1918] rounded-t-3xl sm:rounded-2xl border border-stone-200 dark:border-stone-800 shadow-2xl max-h-[92dvh] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-6 py-4 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between shrink-0">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between shrink-0">
           <div>
             <h2 id="address-modal-title" className="text-lg font-semibold text-stone-900 dark:text-stone-100">
               {editingAddress ? 'Edit Delivery Address' : 'Enter Complete Address'}
@@ -302,7 +311,7 @@ export const AddressFormModal: React.FC<AddressFormModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
+        <form onSubmit={(e) => void handleSubmit(e)} className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 pt-4 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:py-5 space-y-4 sm:space-y-5">
           {/* Save Address As */}
           <div className="space-y-2">
             <span className="text-xs font-medium text-stone-700 dark:text-stone-300 block">Save address as</span>

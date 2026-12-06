@@ -112,16 +112,16 @@ export const AddressBookView: React.FC<AddressBookViewProps> = ({
   }
 
   return (
-    <section className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <section className="max-w-4xl mx-auto px-4 sm:px-6 py-5 sm:py-8 space-y-4 sm:space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
         <div>
           <p className="text-xs font-medium text-amber-800 dark:text-amber-400">
             Express Dispatch · Mumbai Hub
           </p>
-          <h2 className="text-2xl sm:text-3xl font-semibold text-stone-900 dark:text-stone-100 mt-1">
+          <h2 className="text-xl sm:text-3xl font-semibold text-stone-900 dark:text-stone-100 mt-0.5">
             Saved Delivery Addresses
           </h2>
-          <p className="text-sm text-stone-600 dark:text-stone-400 mt-1">
+          <p className="text-xs sm:text-sm text-stone-600 dark:text-stone-400 mt-1">
             Manage flat numbers, landmarks, receiver contacts, and rider delivery instructions.
           </p>
         </div>
@@ -165,47 +165,47 @@ export const AddressBookView: React.FC<AddressBookViewProps> = ({
             return (
               <div
                 key={addr.addressId}
-                className={`bg-white dark:bg-[#1A1918] rounded-2xl border p-5 transition-colors ${
+                className={`bg-white dark:bg-[#1A1918] rounded-2xl border p-4 sm:p-5 transition-colors ${
                   isActive
                     ? 'border-stone-900 dark:border-stone-200 ring-1 ring-stone-900/10 dark:ring-stone-100/15'
                     : 'border-stone-200 dark:border-stone-800'
                 }`}
               >
-                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-                  <div className="space-y-2 min-w-0">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 sm:gap-4">
+                  <div className="space-y-1.5 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-stone-900 dark:text-stone-100">
-                        <Icon className="w-4 h-4 text-amber-800 dark:text-amber-400" />
+                        <Icon className="w-4 h-4 text-amber-800 dark:text-amber-400 shrink-0" aria-hidden="true" />
                         {displayTag}
                       </span>
                       {isActive && (
                         <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-800 dark:text-emerald-400">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                           Delivering Here
                         </span>
                       )}
                     </div>
 
-                    <p className="text-sm font-medium text-stone-900 dark:text-stone-100">
+                    <p className="text-sm font-medium text-stone-900 dark:text-stone-100 break-words">
                       {addr.houseFlatNo}
                       {addr.floor ? `, ${addr.floor}` : ''} · {addr.apartmentRoadArea}
                     </p>
 
-                    <p className="text-xs text-stone-500 dark:text-stone-400">{addr.formattedAddress}</p>
+                    <p className="text-xs text-stone-600 dark:text-stone-400 break-words">{addr.formattedAddress}</p>
 
                     {addr.landmark && (
-                      <p className="text-xs text-stone-600 dark:text-stone-400">
+                      <p className="text-xs text-stone-600 dark:text-stone-400 break-words">
                         Landmark: <span className="font-medium text-stone-800 dark:text-stone-200">{addr.landmark}</span>
                       </p>
                     )}
 
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs text-stone-600 dark:text-stone-400">
                       <span className="inline-flex items-center gap-1">
-                        <Phone className="w-3.5 h-3.5 text-stone-400" />
+                        <Phone className="w-3.5 h-3.5 text-stone-400 shrink-0" aria-hidden="true" />
                         {addr.receiverName} · {addr.receiverPhone}
                       </span>
                       {addr.deliveryInstructions && (
-                        <span className="text-amber-900 dark:text-amber-300 font-medium">
+                        <span className="text-amber-900 dark:text-amber-300 font-medium break-words">
                           Note: {addr.deliveryInstructions}
                         </span>
                       )}

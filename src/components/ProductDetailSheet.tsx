@@ -21,6 +21,15 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({
     setQuantity(1);
   }, [product?.id]);
 
+  useEffect(() => {
+    if (!product) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [product, onClose]);
+
   if (!product) return null;
 
   const remainingAllowed = Math.max(0, Math.min(10, product.stockCount) - inBagCount);
@@ -44,19 +53,19 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-2xl bg-white dark:bg-[#1A1918] rounded-t-3xl sm:rounded-2xl border border-stone-200 dark:border-stone-800 shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
+        className="w-full sm:max-w-2xl bg-white dark:bg-[#1A1918] rounded-t-3xl sm:rounded-2xl border border-stone-200 dark:border-stone-800 shadow-2xl overflow-hidden max-h-[92dvh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="sm:hidden w-10 h-1.5 bg-stone-300 dark:bg-stone-700 rounded-full mx-auto my-3 shrink-0" />
+        <div className="sm:hidden w-10 h-1.5 bg-stone-300 dark:bg-stone-700 rounded-full mx-auto my-2.5 shrink-0" />
 
-        <div className="overflow-y-auto grid sm:grid-cols-2 gap-0">
+        <div className="overflow-y-auto grid sm:grid-cols-2 gap-0 min-h-0">
           <div className="bg-stone-100 dark:bg-stone-900 aspect-[4/3] sm:aspect-auto sm:h-full relative overflow-hidden">
             {product.imageUrl ? (
               <img
                 src={product.imageUrl}
                 alt={product.name}
                 referrerPolicy="no-referrer"
-                className={`w-full h-full object-cover ${outOfStock ? 'grayscale opacity-65' : ''}`}
+                className={`w-full h-full object-cover object-center ${outOfStock ? 'grayscale opacity-65' : ''}`}
               />
             ) : (
               <div className="w-full h-full flex flex-col items-center justify-center p-8 bg-stone-100 dark:bg-stone-900">
@@ -82,7 +91,7 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({
             )}
           </div>
 
-          <div className="p-6 flex flex-col justify-between gap-5">
+          <div className="p-4 sm:p-6 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] sm:pb-6 flex flex-col justify-between gap-4 sm:gap-5">
             <div className="space-y-4">
               <div className="flex items-start justify-between gap-3">
                 <div>

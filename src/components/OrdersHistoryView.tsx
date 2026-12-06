@@ -39,12 +39,12 @@ export const OrdersHistoryView: React.FC<OrdersHistoryViewProps> = ({
   }
 
   return (
-    <section className="max-w-5xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+    <section className="max-w-5xl mx-auto px-4 sm:px-6 py-5 sm:py-8 space-y-4 sm:space-y-6">
       <div>
-        <h2 className="text-2xl sm:text-3xl font-semibold text-stone-900 dark:text-stone-100">
+        <h2 className="text-xl sm:text-3xl font-semibold text-stone-900 dark:text-stone-100">
           Your Order History
         </h2>
-        <p className="text-sm text-stone-600 dark:text-stone-400 mt-1">
+        <p className="text-xs sm:text-sm text-stone-600 dark:text-stone-400 mt-1">
           Select any order to inspect live progress, delivery updates, or confirmation photo proof.
         </p>
       </div>
@@ -58,7 +58,7 @@ export const OrdersHistoryView: React.FC<OrdersHistoryViewProps> = ({
               key={order.orderId}
               type="button"
               onClick={() => onTrackOrder(order.orderId)}
-              className="w-full text-left px-5 py-4 hover:bg-stone-50 dark:hover:bg-stone-900/70 transition-colors flex items-center justify-between gap-4 min-h-[76px]"
+              className="w-full text-left px-4 py-3.5 sm:px-5 sm:py-4 hover:bg-stone-50 dark:hover:bg-stone-900/70 transition-colors flex items-center justify-between gap-3 sm:gap-4 min-h-[72px]"
             >
               <div className="min-w-0 space-y-1">
                 <div className="flex items-center gap-2 text-xs text-stone-500 dark:text-stone-400 flex-wrap">

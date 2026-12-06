@@ -107,6 +107,31 @@ describe('TALBHI Backend Auth, Custom Claims, Token Revocation & Private Storage
         }
         return { exists: false, customerId: '', deliveryPartnerId: '', proofImageUrl: '' };
       },
+      getAdminDashboardData: async () => ({
+        source: 'firestore',
+        orders: [
+          {
+            orderId: 'TB-ORD-1',
+            userId: 'uid_cust_a',
+            customer_id: 'uid_cust_a',
+            customerName: 'Customer A',
+            receiverPhone: '+919999999999',
+            deliveryAddress: '12B Residency Road',
+            total: 392,
+            status: 'confirmed',
+            items: [{ productId: 'marlboro-red', name: 'Marlboro Red', quantity: 1, unitPrice: 350 }],
+          },
+        ],
+        users: [
+          {
+            id: 'uid_cust_a',
+            name: 'Customer A',
+            email: 'cust_a@example.com',
+            role: 'customer',
+          },
+        ],
+        proofs: [],
+      }),
       uploadPrivateProof: async ({ orderId }) => ({
         storagePath: `storage://deliveryProofs/${orderId}/proof_123.jpg`,
         signedUrl: `https://storage.googleapis.com/signed/${orderId}/proof_123.jpg?X-Goog-Signature=demo`,
@@ -411,5 +436,28 @@ describe('TALBHI Backend Auth, Custom Claims, Token Revocation & Private Storage
     });
     assert.equal(loginRes.status, 200);
     assert.equal(loginRes.json.adminSessionActive, true);
+  });
+
+  it('8. Returns admin dashboard orders and customer profiles on /api/admin/dashboard-data only for verified admins', async () => {
+    const unauthRes = await apiFetch('/api/admin/dashboard-data');
+    assert.equal(unauthRes.status, 401);
+
+    const custRes = await apiFetch('/api/admin/dashboard-data', {
+      token: 'token_cust_a',
+    });
+    assert.equal(custRes.status, 403);
+
+    const adminRes = await apiFetch('/api/admin/dashboard-data', {
+      token: 'token_allowlisted_admin',
+    });
+    assert.equal(adminRes.status, 200);
+    assert.equal(adminRes.json.source, 'firestore');
+    assert.equal(Array.isArray(adminRes.json.orders), true);
+    assert.equal(Array.isArray(adminRes.json.users), true);
+    assert.equal((adminRes.json.orders as Array<{ orderId: string }>)[0]?.orderId, 'TB-ORD-1');
+    assert.equal(
+      (adminRes.json.users as Array<{ email: string }>)[0]?.email,
+      'cust_a@example.com'
+    );
   });
 });

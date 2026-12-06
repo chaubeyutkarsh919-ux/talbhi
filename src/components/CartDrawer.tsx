@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { User } from 'firebase/auth';
 import { doc, runTransaction, serverTimestamp } from 'firebase/firestore';
 import {
@@ -56,7 +56,18 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   const [placingOrder, setPlacingOrder] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
+
+  const totalCount = items.reduce((sum, item) => sum + item.quantity, 0);
 
   const subtotal = items.reduce((sum, item) => sum + item.product.price * item.quantity, 0);
   const exciseTax = Number((subtotal * 0.12).toFixed(2));
@@ -223,15 +234,20 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md bg-white dark:bg-[#1A1918] h-full flex flex-col border-l border-stone-200 dark:border-stone-800 shadow-2xl"
+        className="w-full max-w-md bg-white dark:bg-[#1A1918] h-dvh max-h-dvh flex flex-col border-l border-stone-200 dark:border-stone-800 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-6 py-4 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between">
+        <div className="px-4 sm:px-6 py-3.5 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
-            <ShoppingBag className="w-5 h-5 text-stone-900 dark:text-stone-100" />
+            <ShoppingBag className="w-5 h-5 text-stone-900 dark:text-stone-100" aria-hidden="true" />
             <h2 id="cart-drawer-title" className="text-lg font-semibold text-stone-900 dark:text-stone-100">
               Your Bag
             </h2>
+            {totalCount > 0 && (
+              <span className="text-xs font-mono text-stone-500 dark:text-stone-400 tabular-nums">
+                ({totalCount})
+              </span>
+            )}
           </div>
           <button
             type="button"
@@ -243,12 +259,12 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-4 space-y-4">
           {items.length === 0 ? (
-            <div className="py-16 text-center space-y-3">
-              <ShoppingBag className="w-10 h-10 text-stone-300 dark:text-stone-700 mx-auto" />
+            <div className="py-14 text-center space-y-3">
+              <ShoppingBag className="w-10 h-10 text-stone-300 dark:text-stone-700 mx-auto" aria-hidden="true" />
               <p className="text-base font-medium text-stone-900 dark:text-stone-100">Your TALBHI bag is empty</p>
-              <p className="text-sm text-stone-500 dark:text-stone-400">
+              <p className="text-sm text-stone-600 dark:text-stone-400">
                 Add any blend from the catalog for express doorstep delivery.
               </p>
             </div>
@@ -261,14 +277,14 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   const overLimit = quantity > available;
 
                   return (
-                    <li key={product.id} className="py-4 flex items-center gap-4">
-                      <div className="w-16 h-16 rounded-xl bg-stone-100 dark:bg-stone-900 overflow-hidden shrink-0 border border-stone-200 dark:border-stone-800">
+                    <li key={product.id} className="py-3.5 first:pt-0 flex items-center gap-3">
+                      <div className="w-14 h-14 rounded-xl bg-stone-100 dark:bg-stone-900 overflow-hidden shrink-0 border border-stone-200 dark:border-stone-800">
                         {product.imageUrl ? (
                           <img
                             src={product.imageUrl}
                             alt={product.name}
                             referrerPolicy="no-referrer"
-                            className="w-full h-full object-cover"
+                            className="w-full h-full object-cover object-center"
                           />
                         ) : (
                           <div className="w-full h-full bg-stone-900 text-stone-100 flex items-center justify-center text-[10px] font-display">
@@ -279,8 +295,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
 
                       <div className="flex-1 min-w-0">
                         <p className="text-sm font-semibold text-stone-900 dark:text-stone-100 truncate">{product.name}</p>
-                        <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5 tabular-nums">
-                          {product.packSize} · ₹{product.price.toFixed(0)} · {available} in stock
+                        <p className="text-xs text-stone-600 dark:text-stone-400 mt-0.5 tabular-nums">
+                          {product.packSize} · ₹{product.price.toFixed(0)} · {available} left
                         </p>
                         {overLimit && (
                           <p className="text-[11px] text-red-700 dark:text-red-400 font-medium mt-0.5">
@@ -288,16 +304,16 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                           </p>
                         )}
 
-                        <div className="flex items-center gap-2 mt-2">
+                        <div className="flex items-center gap-1.5 mt-2">
                           <button
                             type="button"
                             onClick={() => onUpdateQty(product.id, -1)}
                             aria-label={`Decrease ${product.name} quantity`}
-                            className="min-w-[36px] min-h-[36px] rounded-lg border border-stone-300 dark:border-stone-700 flex items-center justify-center text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-800"
+                            className="min-w-[38px] min-h-[38px] rounded-lg border border-stone-300 dark:border-stone-700 flex items-center justify-center text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-800"
                           >
                             <Minus className="w-3.5 h-3.5" />
                           </button>
-                          <span className="w-6 text-center text-xs font-mono font-semibold text-stone-900 dark:text-stone-100 tabular-nums">
+                          <span className="w-7 text-center text-xs font-mono font-semibold text-stone-900 dark:text-stone-100 tabular-nums">
                             {quantity}
                           </span>
                           <button
@@ -305,14 +321,14 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                             disabled={quantity >= maxAllowed}
                             onClick={() => onUpdateQty(product.id, 1)}
                             aria-label={`Increase ${product.name} quantity`}
-                            className="min-w-[36px] min-h-[36px] rounded-lg border border-stone-300 dark:border-stone-700 flex items-center justify-center text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-800 disabled:opacity-40"
+                            className="min-w-[38px] min-h-[38px] rounded-lg border border-stone-300 dark:border-stone-700 flex items-center justify-center text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-800 disabled:opacity-40"
                           >
                             <Plus className="w-3.5 h-3.5" />
                           </button>
                         </div>
                       </div>
 
-                      <div className="text-right space-y-2">
+                      <div className="text-right space-y-1.5 shrink-0">
                         <p className="text-sm font-mono font-semibold text-stone-900 dark:text-stone-100 tabular-nums">
                           ₹{(product.price * quantity).toFixed(0)}
                         </p>
@@ -320,7 +336,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                           type="button"
                           onClick={() => onRemoveItem(product.id)}
                           aria-label={`Remove ${product.name}`}
-                          className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg text-stone-400 hover:text-red-700 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50"
+                          className="min-w-[38px] min-h-[38px] inline-flex items-center justify-center rounded-lg text-stone-500 dark:text-stone-400 hover:text-red-700 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -330,15 +346,15 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 })}
               </ul>
 
-              {/* Blinkit / Swiggy Delivery Address Selector */}
-              <div className="space-y-2.5 pt-2 border-t border-stone-200 dark:border-stone-800">
-                <div className="flex items-center justify-between">
-                  <p className="text-xs font-medium text-stone-700 dark:text-stone-300">Delivering To</p>
+              {/* Delivery Address Selector */}
+              <div className="space-y-2 pt-3 border-t border-stone-200 dark:border-stone-800">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-stone-700 dark:text-stone-300">Delivering To</p>
                   {user && (
                     <button
                       type="button"
                       onClick={onOpenNewAddress}
-                      className="text-xs font-semibold text-amber-800 dark:text-amber-400 hover:text-amber-900 dark:hover:text-amber-300"
+                      className="min-h-[32px] px-2 text-xs font-semibold text-amber-800 dark:text-amber-400 hover:underline"
                     >
                       + Add New
                     </button>
@@ -346,11 +362,11 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 </div>
 
                 {activeAddress ? (
-                  <div className="p-3.5 rounded-xl bg-stone-50 dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-1.5 text-xs font-semibold text-stone-900 dark:text-stone-100">
-                        <MapPin className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400 shrink-0" />
-                        <span>
+                  <div className="p-3 rounded-xl bg-stone-50 dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-stone-900 dark:text-stone-100 min-w-0">
+                        <MapPin className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400 shrink-0" aria-hidden="true" />
+                        <span className="truncate">
                           {activeAddress.label === 'Other' && activeAddress.customLabel
                             ? activeAddress.customLabel
                             : activeAddress.label}
@@ -359,34 +375,34 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                       <button
                         type="button"
                         onClick={() => onEditAddress(activeAddress)}
-                        className="text-[11px] font-semibold text-amber-800 dark:text-amber-400 hover:underline shrink-0"
+                        className="min-h-[32px] px-2 text-[11px] font-semibold text-amber-800 dark:text-amber-400 hover:underline shrink-0"
                       >
-                        Edit Details
+                        Edit
                       </button>
                     </div>
 
-                    <p className="text-xs font-medium text-stone-800 dark:text-stone-200">
+                    <p className="text-xs font-medium text-stone-800 dark:text-stone-200 break-words">
                       {activeAddress.houseFlatNo}
                       {activeAddress.floor ? `, ${activeAddress.floor}` : ''} ·{' '}
                       {activeAddress.apartmentRoadArea}
                     </p>
                     {activeAddress.landmark && (
-                      <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                      <p className="text-[11px] text-stone-600 dark:text-stone-400 break-words">
                         Landmark: {activeAddress.landmark}
                       </p>
                     )}
                     <p className="text-[11px] text-stone-600 dark:text-stone-400 flex items-center gap-1">
-                      <Phone className="w-3 h-3 text-stone-400" />
-                      {activeAddress.receiverName} · {activeAddress.receiverPhone}
+                      <Phone className="w-3 h-3 text-stone-400 shrink-0" aria-hidden="true" />
+                      <span className="truncate">{activeAddress.receiverName} · {activeAddress.receiverPhone}</span>
                     </p>
                     {activeAddress.deliveryInstructions && (
-                      <p className="text-[11px] text-amber-900 dark:text-amber-300 font-medium">
+                      <p className="text-[11px] text-amber-900 dark:text-amber-300 font-medium break-words">
                         {activeAddress.deliveryInstructions}
                       </p>
                     )}
 
                     {addresses.length > 1 && (
-                      <div className="flex items-center gap-1.5 pt-1 overflow-x-auto">
+                      <div className="flex items-center gap-1.5 pt-1 overflow-x-auto no-scrollbar">
                         {addresses.map((addr) => {
                           const tag =
                             addr.label === 'Other' && addr.customLabel
@@ -397,11 +413,12 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                             <button
                               key={addr.addressId}
                               type="button"
+                              aria-pressed={selected}
                               onClick={() => onSelectAddress(addr.addressId)}
-                              className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border whitespace-nowrap ${
+                              className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-medium border whitespace-nowrap shrink-0 ${
                                 selected
                                   ? 'bg-stone-900 text-white border-stone-900 dark:bg-stone-100 dark:text-stone-950 dark:border-stone-100'
-                                  : 'bg-white dark:bg-stone-800 text-stone-600 dark:text-stone-300 border-stone-200 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-700'
+                                  : 'bg-white dark:bg-stone-800 text-stone-700 dark:text-stone-300 border-stone-200 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-700'
                               }`}
                             >
                               {tag}
@@ -415,10 +432,10 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   <button
                     type="button"
                     onClick={user ? onOpenNewAddress : () => void onSignIn()}
-                    className="w-full p-3.5 rounded-xl border border-dashed border-amber-400 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/40 text-left text-xs text-amber-950 dark:text-amber-200 hover:bg-amber-50 dark:hover:bg-amber-950/60 transition-colors"
+                    className="w-full min-h-[44px] p-3 rounded-xl border border-dashed border-amber-400 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/40 text-left text-xs text-amber-950 dark:text-amber-200 hover:bg-amber-50 dark:hover:bg-amber-950/60 transition-colors"
                   >
                     <p className="font-semibold flex items-center gap-1.5">
-                      <MapPin className="w-3.5 h-3.5 text-amber-800 dark:text-amber-400" />
+                      <MapPin className="w-3.5 h-3.5 text-amber-800 dark:text-amber-400 shrink-0" aria-hidden="true" />
                       <span>
                         {user
                           ? 'Add Flat No., Floor, Landmark & Receiver Phone'
@@ -429,8 +446,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 )}
               </div>
 
-              <div className="space-y-2.5 pt-2 border-t border-stone-200 dark:border-stone-800">
-                <p className="text-xs font-medium text-stone-700 dark:text-stone-300">Payment Method</p>
+              <div className="space-y-2 pt-3 border-t border-stone-200 dark:border-stone-800">
+                <p className="text-xs font-semibold text-stone-700 dark:text-stone-300">Payment Method</p>
                 <div className="grid grid-cols-3 gap-1.5 p-1 bg-stone-100 dark:bg-stone-900 rounded-xl">
                   {(
                     [
@@ -442,11 +459,12 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                     <button
                       key={opt.id}
                       type="button"
+                      aria-pressed={paymentMethod === opt.id}
                       onClick={() => setPaymentMethod(opt.id)}
                       className={`min-h-[40px] px-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
                         paymentMethod === opt.id
                           ? 'bg-white text-stone-900 dark:bg-stone-800 dark:text-stone-100 shadow-xs'
-                          : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100'
+                          : 'text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-stone-100'
                       }`}
                     >
                       {opt.label}
@@ -456,8 +474,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
               </div>
 
               {checkoutError && (
-                <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/60 text-xs text-red-700 dark:text-red-300 flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <div role="alert" className="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/60 text-xs text-red-700 dark:text-red-300 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
                   <span>{checkoutError}</span>
                 </div>
               )}
@@ -466,8 +484,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
         </div>
 
         {items.length > 0 && (
-          <div className="p-6 border-t border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-[#141413] space-y-4">
-            <div className="space-y-1.5 text-sm">
+          <div className="px-4 sm:px-6 pt-3.5 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] border-t border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-[#141413] space-y-3 shrink-0">
+            <div className="space-y-1 text-xs sm:text-sm">
               <div className="flex justify-between text-stone-600 dark:text-stone-400">
                 <span>Subtotal</span>
                 <span className="font-mono tabular-nums">₹{subtotal.toFixed(0)}</span>
@@ -482,7 +500,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   {deliveryFee === 0 ? 'Free' : `₹${deliveryFee.toFixed(0)}`}
                 </span>
               </div>
-              <div className="flex justify-between text-base font-semibold text-stone-900 dark:text-stone-100 pt-2 border-t border-stone-200 dark:border-stone-800">
+              <div className="flex justify-between text-sm sm:text-base font-semibold text-stone-900 dark:text-stone-100 pt-2 border-t border-stone-200 dark:border-stone-800">
                 <span>Total</span>
                 <span className="font-mono tabular-nums">₹{total.toFixed(2)}</span>
               </div>
@@ -494,7 +512,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 onClick={() => void onSignIn()}
                 className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-stone-900 text-white hover:bg-stone-800 dark:bg-stone-100 dark:text-stone-950 dark:hover:bg-white text-sm font-medium transition-colors flex items-center justify-center gap-2"
               >
-                <Lock className="w-4 h-4" />
+                <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>Sign in with Google to Checkout</span>
               </button>
             ) : !activeAddress ? (
@@ -503,7 +521,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 onClick={onOpenNewAddress}
                 className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-amber-700 text-white text-sm font-medium hover:bg-amber-800 transition-colors flex items-center justify-center gap-2"
               >
-                <MapPin className="w-4 h-4" />
+                <MapPin className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>Add Delivery Address to Place Order</span>
               </button>
             ) : (

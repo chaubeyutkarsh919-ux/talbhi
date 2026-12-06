@@ -326,6 +326,73 @@ export interface OrderParticipantLookup {
   proofImageUrl: string;
 }
 
+export interface AdminDashboardDataPayload {
+  source: 'firestore' | 'rtdb';
+  orders: Array<Record<string, unknown>>;
+  users: Array<Record<string, unknown>>;
+  proofs: Array<Record<string, unknown>>;
+}
+
+function serializeFirestoreValue(val: unknown): unknown {
+  if (val === null || val === undefined) return val;
+  if (typeof (val as { toMillis?: () => number }).toMillis === 'function') {
+    return (val as { toMillis: () => number }).toMillis();
+  }
+  if (Array.isArray(val)) {
+    return val.map(serializeFirestoreValue);
+  }
+  if (typeof val === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      out[k] = serializeFirestoreValue(v);
+    }
+    return out;
+  }
+  return val;
+}
+
+export async function getAdminDashboardDataFromFirebase(): Promise<AdminDashboardDataPayload | null> {
+  try {
+    const cfg = loadFirebaseAppletConfig();
+    const app = getFirebaseAdminApp();
+    const adminDb = getFirestore(app, cfg.firestoreDatabaseId);
+    const [ordersSnap, usersSnap, proofsSnap] = await Promise.all([
+      adminDb.collection('orders').get(),
+      adminDb.collection('users').get(),
+      adminDb.collection('deliveryProofs').get(),
+    ]);
+    return {
+      source: 'firestore',
+      orders: ordersSnap.docs.map((d) => serializeFirestoreValue(d.data()) as Record<string, unknown>),
+      users: usersSnap.docs.map((d) => serializeFirestoreValue(d.data()) as Record<string, unknown>),
+      proofs: proofsSnap.docs.map((d) => serializeFirestoreValue(d.data()) as Record<string, unknown>),
+    };
+  } catch {
+    // Fallback to RTDB if Firestore Admin IAM is unavailable
+  }
+
+  try {
+    const app = getFirebaseAdminApp();
+    const rtdb = getDatabase(app);
+    const [ordersSnap, usersSnap, proofsSnap] = await Promise.all([
+      rtdb.ref('orders').get(),
+      rtdb.ref('users').get(),
+      rtdb.ref('deliveryProof').get(),
+    ]);
+    const ordersVal = (ordersSnap.val() || {}) as Record<string, Record<string, unknown>>;
+    const usersVal = (usersSnap.val() || {}) as Record<string, Record<string, unknown>>;
+    const proofsVal = (proofsSnap.val() || {}) as Record<string, Record<string, unknown>>;
+    return {
+      source: 'rtdb',
+      orders: Object.values(ordersVal),
+      users: Object.values(usersVal),
+      proofs: Object.values(proofsVal),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function getOrderParticipantsFromFirebase(
   orderId: string
 ): Promise<OrderParticipantLookup | null> {

@@ -194,10 +194,10 @@ export const BrandPosterCarousel: React.FC<BrandPosterCarouselProps> = ({
   );
 
   const isMobile = containerWidth < 640;
-  const slotWidth = isMobile ? 168 : 206;
-  const slotHeight = isMobile ? 214 : 262;
-  const slotStride = isMobile ? 142 : 172;
-  const sidePadding = Math.max(24, containerWidth / 2 - slotWidth / 2);
+  const slotWidth = isMobile ? 156 : 200;
+  const slotHeight = isMobile ? 192 : 246;
+  const slotStride = isMobile ? 132 : 168;
+  const sidePadding = Math.max(20, containerWidth / 2 - slotWidth / 2);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -451,7 +451,7 @@ export const BrandPosterCarousel: React.FC<BrandPosterCarouselProps> = ({
   const focusedPoster = posters[focusedIndex] || posters[allMarlboroIndex];
 
   return (
-    <div className="bg-white dark:bg-[#1A1918] border border-stone-200 dark:border-stone-800 rounded-3xl p-4 sm:p-6 space-y-4 overflow-hidden">
+    <div className="bg-white dark:bg-[#1A1918] border border-stone-200 dark:border-stone-800 rounded-2xl sm:rounded-3xl p-4 sm:p-5 space-y-3 sm:space-y-4 overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="text-xs font-medium text-amber-800 dark:text-amber-400">
@@ -508,7 +508,7 @@ export const BrandPosterCarousel: React.FC<BrandPosterCarouselProps> = ({
         aria-label="Marlboro edition poster carousel"
         tabIndex={0}
         onKeyDown={handleKeyDown}
-        className="relative rounded-2xl bg-[#F3F0E9] dark:bg-[#131211] border border-stone-200/80 dark:border-stone-800/90 py-6 sm:py-8 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-700/40"
+        className="relative rounded-2xl bg-[#F3F0E9] dark:bg-[#131211] border border-stone-200/80 dark:border-stone-800/90 py-4 sm:py-6 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-700/40"
       >
         <div
           aria-hidden="true"

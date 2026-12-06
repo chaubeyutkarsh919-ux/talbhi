@@ -20,6 +20,7 @@ import {
   generateBase32Secret,
   getActiveSession,
   getAdminCredentialMetadata,
+  getAdminDashboardDataFromFirebase,
   getAdminMfaSecret,
   getAllUserRolesMap,
   getAuditLogs,
@@ -42,6 +43,7 @@ import {
   verifyAdminPasscodeOrHash,
   verifyFirebaseBearerToken,
   verifyTotpCode,
+  type AdminDashboardDataPayload,
   type BackendRole,
   type OrderParticipantLookup,
   type ServerSessionRecord,
@@ -62,6 +64,7 @@ export interface AuthSecurityDeps {
   ) => Promise<{ revoked: boolean; iamWarning?: string }>;
   mirrorUserRole?: (uid: string, role: BackendRole) => Promise<void>;
   getOrderParticipants?: (orderId: string) => Promise<OrderParticipantLookup | null>;
+  getAdminDashboardData?: () => Promise<AdminDashboardDataPayload | null>;
   uploadPrivateProof?: (params: {
     orderId: string;
     partnerUid: string;
@@ -127,6 +130,7 @@ export function createTalbhiApp(deps: AuthSecurityDeps = {}) {
   const revokeRefreshTokens = deps.revokeRefreshTokens || revokeFirebaseUserTokens;
   const mirrorUserRole = deps.mirrorUserRole || mirrorUserRoleToFirebaseDatabases;
   const getOrderParticipants = deps.getOrderParticipants || getOrderParticipantsFromFirebase;
+  const getAdminDashboardData = deps.getAdminDashboardData || getAdminDashboardDataFromFirebase;
   const uploadPrivateProof = deps.uploadPrivateProof || uploadPrivateProofPhotoToStorage;
   const createSignedProofUrl = deps.createSignedProofUrl || createSignedProofReadUrlFromStorage;
 
@@ -827,6 +831,17 @@ export function createTalbhiApp(deps: AuthSecurityDeps = {}) {
       },
       serverRoleCount: Object.keys(getAllUserRolesMap()).length,
     });
+  });
+
+  app.get('/api/admin/dashboard-data', requireAdminSession, async (_req: Request, res: Response) => {
+    const data = await getAdminDashboardData();
+    if (!data) {
+      res.status(503).json({
+        error: 'Firebase Admin Firestore/RTDB read unavailable until GCP IAM credentials are configured.',
+      });
+      return;
+    }
+    res.json(data);
   });
 
   app.get('/api/admin/security/sessions', requireAdminSession, (req: Request, res: Response) => {

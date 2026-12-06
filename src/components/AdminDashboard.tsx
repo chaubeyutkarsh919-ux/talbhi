@@ -76,7 +76,9 @@ interface AdminDashboardProps {
   allOrders: OrderRecord[];
   allUsers: UserProfile[];
   allProofs: DeliveryProofRecord[];
+  adminDataError?: string | null;
   messagingConfig?: SiteMessagingConfig;
+  onRetryAdminDataSync?: () => Promise<void>;
   onAdminSessionEnded: () => void;
   onOpenSiteStudio?: () => void;
 }
@@ -88,7 +90,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   allOrders,
   allUsers,
   allProofs,
+  adminDataError,
   messagingConfig,
+  onRetryAdminDataSync,
   onAdminSessionEnded,
   onOpenSiteStudio,
 }) => {
@@ -127,6 +131,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [securityOverview, setSecurityOverview] = useState<AdminOverviewData | null>(null);
   const [activeSessions, setActiveSessions] = useState<ActiveAdminSessionItem[]>([]);
   const [auditLogs, setAuditLogs] = useState<SecurityAuditLogItem[]>([]);
+  const [securityApiUnavailable, setSecurityApiUnavailable] = useState(false);
+  const [retryingDataSync, setRetryingDataSync] = useState(false);
   const [securityBusy, setSecurityBusy] = useState(false);
   const [mfaSetup, setMfaSetup] = useState<{
     challengeId: string;
@@ -144,10 +150,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setSecurityOverview(overview);
       setActiveSessions(sec.sessions);
       setAuditLogs(sec.auditLogs);
+      setSecurityApiUnavailable(false);
     } catch (err) {
       const status = (err as { status?: number }).status;
       if (status === 401 || status === 403) {
         onAdminSessionEnded();
+        return;
+      }
+      if (status === 404) {
+        setSecurityApiUnavailable(true);
         return;
       }
       setAdminError(err instanceof Error ? err.message : 'Unable to load security status.');
@@ -174,6 +185,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         setAllMessages(list);
       },
       (err) => {
+        if ((err as { code?: string })?.code === 'permission-denied') {
+          setAllMessages([]);
+          return;
+        }
         handleFirestoreError(err, OperationType.LIST, 'messages');
       }
     );
@@ -205,6 +220,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     });
     return map;
   }, [allUsers]);
+
+  const orderStatsByUserId = useMemo(() => {
+    const map: Record<string, { count: number; totalSpent: number }> = {};
+    allOrders.forEach((o) => {
+      const uid = o.customer_id || o.userId;
+      if (!uid) return;
+      if (!map[uid]) map[uid] = { count: 0, totalSpent: 0 };
+      map[uid].count += 1;
+      map[uid].totalSpent += Number(o.total || 0);
+    });
+    return map;
+  }, [allOrders]);
 
   const proofsByOrderId = useMemo(() => {
     const map: Record<string, DeliveryProofRecord> = {};
@@ -550,6 +577,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       </div>
 
+      {adminDataError && (
+        <div
+          role="alert"
+          className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-xs text-amber-950 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <span>{adminDataError}</span>
+          {onRetryAdminDataSync && (
+            <button
+              type="button"
+              disabled={retryingDataSync}
+              onClick={async () => {
+                setRetryingDataSync(true);
+                try {
+                  await onRetryAdminDataSync();
+                  await refreshSecurityState();
+                } finally {
+                  setRetryingDataSync(false);
+                }
+              }}
+              className="min-h-[34px] px-3.5 py-1.5 rounded-lg bg-stone-900 text-white dark:bg-stone-100 dark:text-stone-950 font-semibold whitespace-nowrap disabled:opacity-50 shrink-0"
+            >
+              {retryingDataSync ? 'Refreshing...' : 'Refresh Access & Retry'}
+            </button>
+          )}
+        </div>
+      )}
+
       {adminError && (
         <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/60 text-xs text-red-700 dark:text-red-300">
           {adminError}
@@ -683,13 +737,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             </p>
                           </td>
 
-                          <td className="py-3.5 px-4 align-top">
-                            <p className="font-medium text-stone-900 dark:text-stone-100">
-                              {order.customerName}
-                            </p>
-                            <p className="text-[11px] text-stone-500 dark:text-stone-400">
-                              {order.receiverPhone}
-                            </p>
+                          <td className="py-3.5 px-4 align-top max-w-[240px]">
+                            {(() => {
+                              const cid = order.customer_id || order.userId;
+                              const account = usersById[cid];
+                              return (
+                                <div className="space-y-0.5">
+                                  <p className="font-medium text-stone-900 dark:text-stone-100">
+                                    {order.customerName}
+                                  </p>
+                                  <p className="text-[11px] text-stone-600 dark:text-stone-300">
+                                    {order.receiverPhone}
+                                  </p>
+                                  {account?.email && (
+                                    <p className="text-[11px] text-stone-500 dark:text-stone-400 truncate">
+                                      {account.email}
+                                    </p>
+                                  )}
+                                  {order.deliveryAddress && (
+                                    <p className="text-[11px] text-stone-500 dark:text-stone-400 truncate">
+                                      {order.addressLabel ? `${order.addressLabel}: ` : ''}
+                                      {order.deliveryAddress}
+                                    </p>
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </td>
 
                           <td className="py-3.5 px-4 align-top max-w-[240px]">
@@ -1071,7 +1144,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
 
           <div className="divide-y divide-stone-200 dark:divide-stone-800">
-            {allUsers.map((u) => (
+            {allUsers.map((u) => {
+              const userOrders = orderStatsByUserId[u.id] || { count: 0, totalSpent: 0 };
+              return (
               <div
                 key={u.id}
                 className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
@@ -1082,7 +1157,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     {u.id === currentUser.id ? ' (You)' : ''}
                   </p>
                   <p className="text-stone-500 dark:text-stone-400 truncate">
-                    {u.email} · UID: <span className="font-mono">{u.id.slice(0, 10)}…</span>
+                    {u.email} · UID: <span className="font-mono">{u.id.slice(0, 10)}…</span> ·{' '}
+                    <span className="font-mono tabular-nums">
+                      {userOrders.count} {userOrders.count === 1 ? 'order' : 'orders'} (₹
+                      {userOrders.totalSpent.toFixed(0)})
+                    </span>
                   </p>
                 </div>
 
@@ -1116,7 +1195,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </button>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -1124,6 +1204,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* SECTION 5: SECURITY, SESSIONS & TOTP MFA */}
       {section === 'security' && (
         <div className="space-y-6">
+          {securityApiUnavailable && (
+            <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-950 dark:text-amber-200">
+              Backend session &amp; TOTP MFA APIs (`/api/admin/*`) are unavailable on this host. Run the app with the Node server (`npm run dev` / `npm start`) to manage server sessions and MFA.
+            </div>
+          )}
           <div className="grid sm:grid-cols-3 gap-4">
             <div className="bg-white dark:bg-[#1A1918] border border-stone-200 dark:border-stone-800 rounded-2xl p-4">
               <p className="text-xs text-stone-500 dark:text-stone-400">
@@ -1384,34 +1469,66 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
             <div className="p-6 space-y-6 text-sm">
               <div className="grid sm:grid-cols-2 gap-4">
-                <div className="p-4 rounded-xl bg-stone-50 dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-1.5 text-xs">
-                  <p className="font-semibold text-stone-900 dark:text-stone-100">
-                    Customer &amp; Delivery Address
-                  </p>
-                  <p className="text-stone-800 dark:text-stone-200">
-                    {inspectedOrder.customerName} ({inspectedOrder.receiverPhone})
-                  </p>
-                  <p className="text-stone-600 dark:text-stone-400">
-                    {inspectedOrder.houseFlatNo}
-                    {inspectedOrder.floor ? `, ${inspectedOrder.floor}` : ''} ·{' '}
-                    {inspectedOrder.deliveryAddress}
-                  </p>
-                  {inspectedOrder.deliveryInstructions && (
-                    <p className="text-amber-800 dark:text-amber-400">
-                      Instructions: {inspectedOrder.deliveryInstructions}
-                    </p>
-                  )}
-                </div>
+                {(() => {
+                  const cid = inspectedOrder.customer_id || inspectedOrder.userId;
+                  const account = usersById[cid];
+                  return (
+                    <div className="p-4 rounded-xl bg-stone-50 dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-1.5 text-xs">
+                      <p className="font-semibold text-stone-900 dark:text-stone-100">
+                        Customer &amp; Delivery Address
+                      </p>
+                      <p className="text-stone-900 dark:text-stone-100 font-medium">
+                        {inspectedOrder.customerName} ({inspectedOrder.receiverPhone})
+                      </p>
+                      {account && (
+                        <p className="text-stone-600 dark:text-stone-300">
+                          Account: {account.name} · {account.email}
+                        </p>
+                      )}
+                      <p className="text-stone-500 dark:text-stone-400 font-mono">
+                        Customer UID: {cid}
+                      </p>
+                      <p className="text-stone-600 dark:text-stone-400 pt-1">
+                        {inspectedOrder.addressLabel ? `[${inspectedOrder.addressLabel}] ` : ''}
+                        {inspectedOrder.houseFlatNo}
+                        {inspectedOrder.floor ? `, ${inspectedOrder.floor}` : ''} ·{' '}
+                        {inspectedOrder.deliveryAddress}
+                      </p>
+                      {inspectedOrder.landmark && (
+                        <p className="text-stone-600 dark:text-stone-400">
+                          Landmark: {inspectedOrder.landmark}
+                        </p>
+                      )}
+                      {inspectedOrder.deliveryInstructions && (
+                        <p className="text-amber-800 dark:text-amber-400">
+                          Instructions: {inspectedOrder.deliveryInstructions}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 <div className="p-4 rounded-xl bg-stone-50 dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-1.5 text-xs">
                   <p className="font-semibold text-stone-900 dark:text-stone-100">
-                    Delivery Partner &amp; Timeline
+                    Delivery Partner, Payment &amp; Timeline
                   </p>
                   <p className="text-stone-800 dark:text-stone-200">
                     Partner:{' '}
                     {inspectedOrder.delivery_partner_id
                       ? `${inspectedOrder.courierName} (${inspectedOrder.courierVehicle})`
                       : 'Pending Assignment'}
+                  </p>
+                  <p className="text-stone-600 dark:text-stone-300">
+                    Payment:{' '}
+                    {inspectedOrder.paymentMethod === 'upi_instant'
+                      ? 'UPI Instant'
+                      : inspectedOrder.paymentMethod === 'card'
+                        ? 'Card'
+                        : 'Cash on Delivery'}{' '}
+                    · Handoff PIN:{' '}
+                    <span className="font-mono font-semibold text-stone-900 dark:text-stone-100">
+                      {inspectedOrder.deliveryPin}
+                    </span>
                   </p>
                   <p className="text-stone-600 dark:text-stone-400">
                     Placed: {formatDateTime(inspectedOrder.createdAt)}
@@ -1444,6 +1561,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </span>
                     </div>
                   ))}
+                  <div className="px-4 py-2.5 bg-stone-50/60 dark:bg-stone-900/50 flex flex-wrap items-center justify-between gap-2 text-xs text-stone-600 dark:text-stone-400 tabular-nums">
+                    <span>Subtotal: ₹{Number(inspectedOrder.subtotal || 0).toFixed(2)}</span>
+                    <span>Delivery: ₹{Number(inspectedOrder.deliveryFee || 0).toFixed(2)}</span>
+                    <span>Excise Tax: ₹{Number(inspectedOrder.exciseTax || 0).toFixed(2)}</span>
+                  </div>
                   <div className="px-4 py-3 bg-stone-50 dark:bg-stone-900 flex items-center justify-between text-sm font-semibold text-stone-900 dark:text-stone-100">
                     <span>Total Order Value</span>
                     <span className="font-mono tabular-nums">
