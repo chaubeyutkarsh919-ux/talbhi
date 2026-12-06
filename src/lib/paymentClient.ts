@@ -1,6 +1,6 @@
 import { off, onValue, ref } from 'firebase/database';
 import { httpsCallable } from 'firebase/functions';
-import { functions, rtdb } from './firebase';
+import { auth, functions, rtdb } from './firebase';
 import type { PaymentStatus, PaymentTransactionSummary } from '../types/talbhi';
 
 export interface RazorpayCheckoutSuccessPayload {
@@ -163,6 +163,47 @@ export function clearPendingCheckoutSession(uid: string): void {
   }
 }
 
+function isCloudFunctionUnavailableError(err: unknown): boolean {
+  const code = String((err as { code?: string })?.code || '').toLowerCase();
+  const message = String((err as { message?: string })?.message || '').toLowerCase();
+  return (
+    code === 'functions/not-found' ||
+    code === 'functions/unavailable' ||
+    code === 'functions/internal' ||
+    code === 'functions/deadline-exceeded' ||
+    message.includes('failed to fetch') ||
+    message.includes('network') ||
+    message.includes('cors') ||
+    message.includes('not found') ||
+    message.includes('internal')
+  );
+}
+
+async function postPaymentApiFallback<TResponse>(
+  path: string,
+  payload: unknown
+): Promise<TResponse> {
+  const token = await auth.currentUser?.getIdToken().catch(() => '');
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'X-Requested-With': 'TALBHI-App',
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  const res = await fetch(path, {
+    method: 'POST',
+    credentials: 'include',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json().catch(() => ({}))) as { error?: string } & TResponse;
+  if (!res.ok) {
+    throw new Error(json.error || `Payment request failed (HTTP ${res.status}).`);
+  }
+  return json as TResponse;
+}
+
 export async function callCreatePaymentOrder(params: {
   orderId: string;
   idempotencyKey: string;
@@ -175,12 +216,17 @@ export async function callCreatePaymentOrder(params: {
     deliveryInstructions: string;
   };
 }): Promise<CreatePaymentOrderResponse> {
-  const fn = httpsCallable<typeof params, CreatePaymentOrderResponse>(
-    functions,
-    'createPaymentOrder'
-  );
-  const res = await fn(params);
-  return res.data;
+  try {
+    const fn = httpsCallable<typeof params, CreatePaymentOrderResponse>(
+      functions,
+      'createPaymentOrder'
+    );
+    const res = await fn(params);
+    return res.data;
+  } catch (err) {
+    if (!isCloudFunctionUnavailableError(err)) throw err;
+    return postPaymentApiFallback<CreatePaymentOrderResponse>('/api/payments/create-order', params);
+  }
 }
 
 export async function callVerifyPayment(params: {
@@ -192,21 +238,31 @@ export async function callVerifyPayment(params: {
   razorpaySignature?: string;
   failureReason?: string;
 }): Promise<VerifyPaymentResponse> {
-  const fn = httpsCallable<typeof params, VerifyPaymentResponse>(functions, 'verifyPayment');
-  const res = await fn(params);
-  return res.data;
+  try {
+    const fn = httpsCallable<typeof params, VerifyPaymentResponse>(functions, 'verifyPayment');
+    const res = await fn(params);
+    return res.data;
+  } catch (err) {
+    if (!isCloudFunctionUnavailableError(err)) throw err;
+    return postPaymentApiFallback<VerifyPaymentResponse>('/api/payments/verify', params);
+  }
 }
 
 export async function callGetPaymentStatus(params: {
   paymentId?: string;
   orderId?: string;
 }): Promise<PaymentTransactionSummary> {
-  const fn = httpsCallable<typeof params, PaymentTransactionSummary>(
-    functions,
-    'getPaymentStatus'
-  );
-  const res = await fn(params);
-  return res.data;
+  try {
+    const fn = httpsCallable<typeof params, PaymentTransactionSummary>(
+      functions,
+      'getPaymentStatus'
+    );
+    const res = await fn(params);
+    return res.data;
+  } catch (err) {
+    if (!isCloudFunctionUnavailableError(err)) throw err;
+    return postPaymentApiFallback<PaymentTransactionSummary>('/api/payments/status', params);
+  }
 }
 
 export async function callInitiateRefund(params: {
@@ -214,9 +270,14 @@ export async function callInitiateRefund(params: {
   orderId?: string;
   reason?: string;
 }): Promise<PaymentTransactionSummary> {
-  const fn = httpsCallable<typeof params, PaymentTransactionSummary>(functions, 'initiateRefund');
-  const res = await fn(params);
-  return res.data;
+  try {
+    const fn = httpsCallable<typeof params, PaymentTransactionSummary>(functions, 'initiateRefund');
+    const res = await fn(params);
+    return res.data;
+  } catch (err) {
+    if (!isCloudFunctionUnavailableError(err)) throw err;
+    return postPaymentApiFallback<PaymentTransactionSummary>('/api/payments/refund', params);
+  }
 }
 
 export function formatPaymentStatusLabel(status?: PaymentStatus | string | null): string {

@@ -237,6 +237,7 @@ export interface AdminNoteRecord {
 export type AppView =
   | 'catalog'
   | 'addresses'
+  | 'payment'
   | 'tracking'
   | 'orders'
   | 'partner'

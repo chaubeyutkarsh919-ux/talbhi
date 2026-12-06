@@ -41,6 +41,7 @@ import { AddressBookView } from './components/AddressBookView';
 import { AddressFormModal } from './components/AddressFormModal';
 import { LiveTrackingView } from './components/LiveTrackingView';
 import { OrdersHistoryView } from './components/OrdersHistoryView';
+import { PaymentGatewayView } from './components/PaymentGatewayView';
 import { DeliveryPartnerDashboard } from './components/DeliveryPartnerDashboard';
 import { AdminDashboard } from './components/AdminDashboard';
 import { SiteControlAdminDashboard } from './components/SiteControlAdminDashboard';
@@ -95,6 +96,7 @@ function viewFromPathname(pathname: string): AppView {
   if (clean === '/delivery' || clean.startsWith('/delivery/') || clean === '/partner') {
     return 'partner';
   }
+  if (clean === '/checkout' || clean === '/payment') return 'payment';
   if (clean === '/orders') return 'orders';
   if (clean === '/tracking') return 'tracking';
   if (clean === '/addresses') return 'addresses';
@@ -110,6 +112,8 @@ function pathnameForView(view: AppView): string {
       return '/admin';
     case 'partner':
       return '/delivery';
+    case 'payment':
+      return '/checkout';
     case 'orders':
       return '/orders';
     case 'tracking':
@@ -1228,6 +1232,28 @@ function TalbhiShell() {
           />
         )}
 
+        {activeView === 'payment' && (
+          <PaymentGatewayView
+            items={cart}
+            stockById={stockById}
+            user={user}
+            activeAddress={activeAddress}
+            addresses={addresses}
+            onSelectAddress={(id) => setActiveAddressId(id)}
+            onOpenNewAddress={openNewAddressModal}
+            onEditAddress={openEditAddressModal}
+            onClearCart={() => setCart([])}
+            onSignIn={() => handleSignIn('standard')}
+            onOrderCreated={handleOrderCreated}
+            onBackToCart={() => {
+              navigateToView('catalog');
+              setCartOpen(true);
+            }}
+            onBackToCatalog={() => navigateToView('catalog')}
+            onViewOrders={() => navigateToView('orders')}
+          />
+        )}
+
         {activeView === 'tracking' && (
           <LiveTrackingView
             order={activeOrder}
@@ -1403,9 +1429,8 @@ function TalbhiShell() {
         onEditAddress={openEditAddressModal}
         onUpdateQty={updateCartQty}
         onRemoveItem={removeCartItem}
-        onClearCart={() => setCart([])}
         onSignIn={handleSignIn}
-        onOrderCreated={handleOrderCreated}
+        onProceedToCheckout={() => navigateToView('payment')}
       />
 
       <AddressFormModal

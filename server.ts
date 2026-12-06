@@ -1,7 +1,21 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import {
+  createHttpRazorpayClient,
+  handleCreatePaymentOrder,
+  handleGetPaymentStatus,
+  handleInitiateRefund,
+  handleRazorpayWebhook,
+  handleVerifyPayment,
+  PaymentServiceError,
+  type PaymentStoreAdapter,
+  type RazorpayGatewayClient,
+} from './functions/src/payments.ts';
+import { createFirebasePaymentStore } from './functions/src/firebasePaymentStore.ts';
+import { createFileBackedPaymentStore } from './server/paymentFallbackStore.ts';
 import {
   ADMIN_SESSION_TTL_MS,
   USER_SESSION_TTL_MS,
@@ -25,6 +39,7 @@ import {
   getAllUserRolesMap,
   getAuditLogs,
   getEnvAdminPasscode,
+  getFirebaseAdminApp,
   getOrderParticipantsFromFirebase,
   getServerRoleForUser,
   isAuthorizedAdminEmail,
@@ -75,6 +90,8 @@ export interface AuthSecurityDeps {
   createSignedProofUrl?: (
     storageUri: string
   ) => Promise<{ signedUrl: string; expiresAt: number }>;
+  paymentStore?: PaymentStoreAdapter;
+  razorpayGateway?: RazorpayGatewayClient;
 }
 
 function parseCookies(cookieHeader: string | undefined): Record<string, string> {
@@ -139,7 +156,12 @@ export function createTalbhiApp(deps: AuthSecurityDeps = {}) {
 
   const standardJsonParser = express.json({ limit: '64kb' });
   const proofUploadJsonParser = express.json({ limit: '12mb' });
+  const webhookRawParser = express.raw({ type: 'application/json', limit: '256kb' });
   app.use((req: Request, res: Response, next: NextFunction) => {
+    if (req.path === '/api/payments/webhook') {
+      webhookRawParser(req, res, next);
+      return;
+    }
     if (req.path === '/api/storage/proof-upload') {
       proofUploadJsonParser(req, res, next);
       return;
@@ -158,8 +180,12 @@ export function createTalbhiApp(deps: AuthSecurityDeps = {}) {
     next();
   });
 
-  // CSRF / Origin check for state-changing API mutations
+  // CSRF / Origin check for state-changing API mutations (webhooks use HMAC signature verification instead)
   app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    if (req.path === '/payments/webhook') {
+      next();
+      return;
+    }
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
       if (!isSameOriginOrCustomHeader(req)) {
         res.status(403).json({ error: 'Cross-site request rejected.' });
@@ -1228,6 +1254,221 @@ export function createTalbhiApp(deps: AuthSecurityDeps = {}) {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to generate signed URL.';
       res.status(503).json({ error: msg });
+    }
+  });
+
+  function resolveServerPaymentStore(): PaymentStoreAdapter {
+    if (deps.paymentStore) return deps.paymentStore;
+    const hasAdminCreds = Boolean(
+      process.env.GOOGLE_APPLICATION_CREDENTIALS ||
+        process.env.K_SERVICE ||
+        process.env.FUNCTION_TARGET
+    );
+    if (hasAdminCreds) {
+      try {
+        const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+        const cfg = fs.existsSync(cfgPath)
+          ? (JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { firestoreDatabaseId?: string })
+          : {};
+        return createFirebasePaymentStore(
+          getFirebaseAdminApp(),
+          cfg.firestoreDatabaseId || '(default)'
+        );
+      } catch {
+        return createFileBackedPaymentStore();
+      }
+    }
+    return createFileBackedPaymentStore();
+  }
+
+  function resolveRazorpayServerCredentials(): {
+    keyId: string;
+    keySecret: string;
+    webhookSecret: string;
+  } {
+    return {
+      keyId: (process.env.RAZORPAY_KEY_ID || '').trim(),
+      keySecret: (process.env.RAZORPAY_KEY_SECRET || '').trim(),
+      webhookSecret: (process.env.RAZORPAY_WEBHOOK_SECRET || '').trim(),
+    };
+  }
+
+  function mapPaymentServiceHttpStatus(err: unknown): { status: number; message: string } {
+    if (err instanceof PaymentServiceError) {
+      switch (err.code) {
+        case 'unauthenticated':
+          return { status: 401, message: err.message };
+        case 'permission-denied':
+          return { status: 403, message: err.message };
+        case 'invalid-argument':
+          return { status: 400, message: err.message };
+        case 'not-found':
+          return { status: 404, message: err.message };
+        case 'already-exists':
+          return { status: 409, message: err.message };
+        case 'failed-precondition':
+          return { status: 400, message: err.message };
+        default:
+          return { status: 500, message: err.message };
+      }
+    }
+    return {
+      status: 500,
+      message: err instanceof Error ? err.message : 'Payment gateway error.',
+    };
+  }
+
+  app.post('/api/payments/create-order', async (req: Request, res: Response) => {
+    const caller = await resolveCallerIdentity(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication with verified email is required.' });
+      return;
+    }
+    const { keyId, keySecret } = resolveRazorpayServerCredentials();
+    if (!deps.razorpayGateway && (!keyId || !keySecret)) {
+      res.status(503).json({
+        error:
+          'Razorpay server credentials (RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET) are not configured. Set them in .env or deploy Firebase Cloud Functions with Razorpay secrets.',
+      });
+      return;
+    }
+
+    try {
+      const store = resolveServerPaymentStore();
+      const gateway = deps.razorpayGateway || createHttpRazorpayClient({ keyId, keySecret });
+      const result = await handleCreatePaymentOrder({
+        caller: {
+          uid: caller.uid,
+          email: caller.email,
+          name: caller.name,
+          emailVerified: true,
+        },
+        input: (req.body || {}) as Record<string, unknown>,
+        keyId: keyId || 'rzp_test_configured',
+        store,
+        gateway,
+      });
+      res.json(result);
+    } catch (err) {
+      const mapped = mapPaymentServiceHttpStatus(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  app.post('/api/payments/verify', async (req: Request, res: Response) => {
+    const caller = await resolveCallerIdentity(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication with verified email is required.' });
+      return;
+    }
+    const { keySecret } = resolveRazorpayServerCredentials();
+    if (!keySecret) {
+      res.status(503).json({
+        error: 'Razorpay key secret (RAZORPAY_KEY_SECRET) is not configured on the server.',
+      });
+      return;
+    }
+
+    try {
+      const store = resolveServerPaymentStore();
+      const result = await handleVerifyPayment({
+        caller: {
+          uid: caller.uid,
+          emailVerified: true,
+        },
+        input: (req.body || {}) as Record<string, unknown>,
+        keySecret,
+        store,
+      });
+      res.json(result);
+    } catch (err) {
+      const mapped = mapPaymentServiceHttpStatus(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  app.post('/api/payments/status', async (req: Request, res: Response) => {
+    const caller = await resolveCallerIdentity(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication with verified email is required.' });
+      return;
+    }
+
+    try {
+      const store = resolveServerPaymentStore();
+      const result = await handleGetPaymentStatus({
+        caller: {
+          uid: caller.uid,
+          emailVerified: true,
+          isAdmin: caller.role === 'ADMIN',
+        },
+        input: (req.body || {}) as Record<string, unknown>,
+        store,
+      });
+      res.json(result);
+    } catch (err) {
+      const mapped = mapPaymentServiceHttpStatus(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  app.post('/api/payments/refund', requireAdminSession, async (req: Request, res: Response) => {
+    const caller = res.locals.adminCaller as { uid: string; email: string };
+    const { keyId, keySecret } = resolveRazorpayServerCredentials();
+    if (!deps.razorpayGateway && (!keyId || !keySecret)) {
+      res.status(503).json({
+        error: 'Razorpay server credentials are not configured for refund execution.',
+      });
+      return;
+    }
+
+    try {
+      const store = resolveServerPaymentStore();
+      const gateway = deps.razorpayGateway || createHttpRazorpayClient({ keyId, keySecret });
+      const result = await handleInitiateRefund({
+        caller: {
+          uid: caller.uid,
+          email: caller.email,
+          emailVerified: true,
+          isAdmin: true,
+        },
+        input: (req.body || {}) as Record<string, unknown>,
+        store,
+        gateway,
+      });
+      res.json(result);
+    } catch (err) {
+      const mapped = mapPaymentServiceHttpStatus(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  app.post('/api/payments/webhook', async (req: Request, res: Response) => {
+    const { webhookSecret } = resolveRazorpayServerCredentials();
+    if (!webhookSecret) {
+      res.status(503).json({ error: 'Razorpay webhook secret is not configured.' });
+      return;
+    }
+
+    const rawBody = Buffer.isBuffer(req.body)
+      ? req.body
+      : Buffer.from(typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {}), 'utf8');
+    const signatureHeader = String(req.headers['x-razorpay-signature'] || '');
+    const eventIdHeader = String(req.headers['x-razorpay-event-id'] || '');
+
+    try {
+      const store = resolveServerPaymentStore();
+      const outcome = await handleRazorpayWebhook({
+        rawBody,
+        signature: signatureHeader,
+        eventIdHeader,
+        webhookSecret,
+        store,
+      });
+      res.status(outcome.statusCode).json(outcome.body);
+    } catch (err) {
+      const mapped = mapPaymentServiceHttpStatus(err);
+      res.status(mapped.status).json({ error: mapped.message });
     }
   });
 
