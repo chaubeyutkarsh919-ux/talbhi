@@ -344,7 +344,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
               <div className="p-3 rounded-xl bg-stone-50 dark:bg-stone-900 border border-stone-200 dark:border-stone-800 flex items-center gap-2.5 text-xs text-stone-600 dark:text-stone-300">
                 <ShieldCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" aria-hidden="true" />
                 <span>
-                  Next step: Choose UPI, Card, Netbanking, or Cash in our secure Razorpay Payment Gateway.
+                  Next step: Complete your payment via UPI, Card, Netbanking, or Wallets in our secure Razorpay Payment Gateway.
                 </span>
               </div>
             </>

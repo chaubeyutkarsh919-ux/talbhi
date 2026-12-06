@@ -297,7 +297,7 @@ export function formatPaymentStatusLabel(status?: PaymentStatus | string | null)
     case 'REFUNDED':
       return 'Refunded';
     default:
-      return 'Cash / Standard';
+      return 'Payment Pending';
   }
 }
 

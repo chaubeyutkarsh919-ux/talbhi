@@ -145,7 +145,7 @@ service cloud.firestore {
       data.exciseTax is number && data.exciseTax >= 0 && data.exciseTax <= 10000 &&
       data.total is number && data.total > 0 && data.total <= 60000 &&
       data.total_amount is number && data.total_amount == data.total &&
-      data.paymentMethod is string && data.paymentMethod in ['card', 'cash_on_delivery', 'upi_instant'] &&
+      data.paymentMethod is string && data.paymentMethod in ['card', 'upi_instant'] &&
       data.deliveryPin is string && data.deliveryPin.size() == 4 && data.deliveryPin.matches('^\\d{4}$') &&
       data.status is string && data.status in [
         'confirmed', 'processing', 'out_for_delivery', 'delivered', 'cancelled',

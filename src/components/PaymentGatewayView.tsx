@@ -4,7 +4,6 @@ import { doc, runTransaction, serverTimestamp } from 'firebase/firestore';
 import {
   AlertCircle,
   ArrowLeft,
-  Banknote,
   CheckCircle2,
   CreditCard,
   Loader2,
@@ -18,7 +17,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { DISPATCH_HUB } from '../data/catalog';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db } from '../lib/firebase';
 import {
   callCreatePaymentOrder,
   callGetPaymentStatus,
@@ -31,7 +30,6 @@ import {
   savePendingCheckoutSession,
   type PendingCheckoutSession,
 } from '../lib/paymentClient';
-import { syncOrderToRtdb } from '../lib/rtdbSync';
 import type {
   CartItem,
   OrderRecord,
@@ -101,7 +99,6 @@ export const PaymentGatewayView: React.FC<PaymentGatewayViewProps> = ({
     setPendingSession(loadPendingCheckoutSession(user.uid));
   }, [user?.uid]);
 
-  const isOnlineRazorpay = paymentMethod !== 'cash_on_delivery';
   const totalCount = items.reduce((sum, item) => sum + item.quantity, 0);
   const subtotal = items.reduce((sum, item) => sum + item.product.price * item.quantity, 0);
   const exciseTax = Number((subtotal * 0.12).toFixed(2));
@@ -187,8 +184,7 @@ export const PaymentGatewayView: React.FC<PaymentGatewayViewProps> = ({
   };
 
   const commitFirestoreOrder = async (
-    orderDocPayload: NonNullable<ReturnType<typeof buildOrderDocPayload>>,
-    syncRtdb: boolean
+    orderDocPayload: NonNullable<ReturnType<typeof buildOrderDocPayload>>
   ) => {
     if (!user) return;
     await runTransaction(db, async (tx) => {
@@ -246,10 +242,6 @@ export const PaymentGatewayView: React.FC<PaymentGatewayViewProps> = ({
         }
       }
     });
-
-    if (syncRtdb) {
-      syncOrderToRtdb(orderDocPayload);
-    }
   };
 
   const handleCheckPaymentStatus = async (target?: {
@@ -270,7 +262,7 @@ export const PaymentGatewayView: React.FC<PaymentGatewayViewProps> = ({
         setPendingSession(null);
         const orderPayload = items.length > 0 ? buildOrderDocPayload(latest.orderId) : null;
         if (orderPayload) {
-          await commitFirestoreOrder(orderPayload, false);
+          await commitFirestoreOrder(orderPayload);
           onClearCart();
           setCompletedOrder(orderPayload);
         }
@@ -303,30 +295,6 @@ export const PaymentGatewayView: React.FC<PaymentGatewayViewProps> = ({
       return;
     }
 
-    if (!isOnlineRazorpay) {
-      try {
-        await commitFirestoreOrder(orderDocPayload, true);
-        onClearCart();
-        onOrderCreated(orderDocPayload);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : '';
-        if (msg.startsWith('STOCK_SHORTAGE:')) {
-          const [, prodName, left] = msg.split(':');
-          setErrorMessage(
-            `Only ${left} pack(s) of ${prodName} remain in stock. Please adjust your bag.`
-          );
-        } else {
-          setErrorMessage(
-            'Unable to place Cash on Delivery order. Please review your address and stock availability.'
-          );
-          handleFirestoreError(err, OperationType.CREATE, `orders/${orderId}`);
-        }
-      } finally {
-        setProcessing(false);
-      }
-      return;
-    }
-
     try {
       setPhase('creating_order');
       await loadRazorpayCheckoutScript();
@@ -354,7 +322,7 @@ export const PaymentGatewayView: React.FC<PaymentGatewayViewProps> = ({
       if (paymentOrder.status === 'PAID') {
         clearPendingCheckoutSession(user.uid);
         setPendingSession(null);
-        await commitFirestoreOrder(orderDocPayload, false);
+        await commitFirestoreOrder(orderDocPayload);
         onClearCart();
         setCompletedOrder(orderDocPayload);
         setPhase('success');
@@ -434,7 +402,7 @@ export const PaymentGatewayView: React.FC<PaymentGatewayViewProps> = ({
             if (verified.status === 'PAID') {
               clearPendingCheckoutSession(user.uid);
               setPendingSession(null);
-              await commitFirestoreOrder(orderDocPayload, false);
+              await commitFirestoreOrder(orderDocPayload);
               onClearCart();
               setCompletedOrder(orderDocPayload);
               setPhase('success');
@@ -728,7 +696,7 @@ export const PaymentGatewayView: React.FC<PaymentGatewayViewProps> = ({
                         ? 'You closed the Razorpay window before finishing payment. No payment was confirmed.'
                         : phase === 'pending_recovery'
                           ? 'If money was debited during a network interruption, check payment status below to fetch backend confirmation.'
-                          : 'Your payment could not be completed. You can retry with Razorpay or switch to Cash on Delivery.')}
+                          : 'Your payment could not be completed. You can retry with Razorpay or check your payment status below.')}
                   </p>
                 </div>
               </div>
@@ -939,27 +907,6 @@ export const PaymentGatewayView: React.FC<PaymentGatewayViewProps> = ({
                       </p>
                     </div>
                   </button>
-
-                  <button
-                    type="button"
-                    aria-pressed={paymentMethod === 'cash_on_delivery'}
-                    onClick={() => setPaymentMethod('cash_on_delivery')}
-                    className={`w-full p-3.5 rounded-xl border text-left transition-colors flex items-start gap-3 ${
-                      paymentMethod === 'cash_on_delivery'
-                        ? 'border-stone-900 dark:border-stone-100 bg-stone-50 dark:bg-stone-900'
-                        : 'border-stone-200 dark:border-stone-800 hover:bg-stone-50/70 dark:hover:bg-stone-900/50'
-                    }`}
-                  >
-                    <Banknote className="w-5 h-5 text-stone-700 dark:text-stone-300 shrink-0 mt-0.5" />
-                    <div className="flex-1 min-w-0">
-                      <span className="text-sm font-semibold text-stone-900 dark:text-stone-100">
-                        Cash on Delivery
-                      </span>
-                      <p className="text-xs text-stone-600 dark:text-stone-400 mt-0.5">
-                        Pay your courier on doorstep arrival after verifying your 4-digit delivery PIN.
-                      </p>
-                    </div>
-                  </button>
                 </div>
 
                 {errorMessage && (
@@ -1059,15 +1006,13 @@ export const PaymentGatewayView: React.FC<PaymentGatewayViewProps> = ({
                   onClick={() => void handleStartPayment()}
                   className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-stone-900 text-white hover:bg-stone-800 dark:bg-stone-100 dark:text-stone-950 dark:hover:bg-white disabled:opacity-50 text-sm font-semibold transition-colors tabular-nums flex items-center justify-center gap-2"
                 >
-                  {isOnlineRazorpay && <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />}
+                  <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>
                     {processing
                       ? 'Connecting to Gateway...'
                       : hasStockConflict
                         ? 'Adjust Out-of-Stock Quantities in Bag'
-                        : isOnlineRazorpay
-                          ? `Pay Now · ₹${total.toFixed(2)}`
-                          : `Place Express COD Order · ₹${total.toFixed(2)}`}
+                        : `Pay Now · ₹${total.toFixed(2)}`}
                   </span>
                 </button>
               )}

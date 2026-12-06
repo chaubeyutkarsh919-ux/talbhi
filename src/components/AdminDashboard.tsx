@@ -1571,7 +1571,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       ? 'UPI Instant'
                       : inspectedOrder.paymentMethod === 'card'
                         ? 'Card'
-                        : 'Cash on Delivery'}{' '}
+                        : 'Online Payment'}{' '}
                     · Handoff PIN:{' '}
                     <span className="font-mono font-semibold text-stone-900 dark:text-stone-100">
                       {inspectedOrder.deliveryPin}

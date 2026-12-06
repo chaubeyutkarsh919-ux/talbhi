@@ -104,7 +104,7 @@ export type OrderStatus =
   | 'en_route'
   | 'arriving';
 
-export type PaymentMethod = 'card' | 'upi_instant' | 'cash_on_delivery';
+export type PaymentMethod = 'card' | 'upi_instant';
 
 export type PaymentStatus =
   | 'CREATED'
