@@ -113,8 +113,8 @@ service cloud.firestore {
         'destinationLat', 'destinationLng', 'originLat', 'originLng',
         'courierLat', 'courierLng', 'courierName', 'courierVehicle',
         'itemsSummary', 'items', 'subtotal', 'deliveryFee', 'exciseTax',
-        'total', 'total_amount', 'paymentMethod', 'deliveryPin',
-        'status', 'progressPct', 'etaMinutes', 'reached_location',
+        'total', 'total_amount', 'paymentMethod', 'paymentStatus', 'paymentId',
+        'deliveryPin', 'status', 'progressPct', 'etaMinutes', 'reached_location',
         'proof_image_url', 'proof_uploaded_at', 'delivered_at',
         'createdAt', 'updatedAt'
       ]) &&
@@ -145,7 +145,23 @@ service cloud.firestore {
       data.exciseTax is number && data.exciseTax >= 0 && data.exciseTax <= 10000 &&
       data.total is number && data.total > 0 && data.total <= 60000 &&
       data.total_amount is number && data.total_amount == data.total &&
-      data.paymentMethod is string && data.paymentMethod in ['card', 'upi_instant'] &&
+      data.paymentMethod is string && data.paymentMethod in ['card', 'upi_instant', 'upi_qr'] &&
+      (
+        !('paymentStatus' in data) ||
+        data.paymentStatus == null ||
+        (
+          data.paymentStatus is string &&
+          data.paymentStatus in [
+            'CREATED', 'PENDING', 'UNDER_REVIEW', 'VERIFIED', 'REJECTED',
+            'PAID', 'FAILED', 'CANCELLED', 'REFUND_PENDING', 'REFUNDED'
+          ]
+        )
+      ) &&
+      (
+        !('paymentId' in data) ||
+        data.paymentId == null ||
+        (data.paymentId is string && data.paymentId.size() <= 80)
+      ) &&
       data.deliveryPin is string && data.deliveryPin.size() == 4 && data.deliveryPin.matches('^\\d{4}$') &&
       data.status is string && data.status in [
         'confirmed', 'processing', 'out_for_delivery', 'delivered', 'cancelled',
@@ -401,6 +417,15 @@ service cloud.firestore {
         incoming().proof_image_url == '' &&
         (!('proof_uploaded_at' in incoming()) || incoming().proof_uploaded_at == null) &&
         (!('delivered_at' in incoming()) || incoming().delivered_at == null) &&
+        (
+          isAdmin() ||
+          !('paymentStatus' in incoming()) ||
+          incoming().paymentStatus == null ||
+          (
+            incoming().paymentMethod == 'upi_qr' &&
+            incoming().paymentStatus in ['CREATED', 'PENDING', 'UNDER_REVIEW']
+          )
+        ) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isSignedIn() &&

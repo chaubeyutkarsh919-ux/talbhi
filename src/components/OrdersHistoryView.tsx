@@ -1,6 +1,7 @@
 import React from 'react';
 import { Camera, ChevronRight, MapPin, Package } from 'lucide-react';
 import { isSafeImageUrl } from '../lib/imageUpload';
+import { formatPaymentStatusLabel, getPaymentStatusTone } from '../lib/paymentClient';
 import { formatDateTime, getStatusLabel, normalizeOrderStatus } from '../lib/orderStatus';
 import type { OrderRecord } from '../types/talbhi';
 
@@ -77,6 +78,18 @@ export const OrdersHistoryView: React.FC<OrdersHistoryViewProps> = ({
                   >
                     {getStatusLabel(order.status)}
                   </span>
+                  {order.paymentStatus && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold border ${getPaymentStatusTone(
+                          order.paymentStatus
+                        )}`}
+                      >
+                        {formatPaymentStatusLabel(order.paymentStatus)}
+                      </span>
+                    </>
+                  )}
                   {order.addressLabel && (
                     <>
                       <span aria-hidden="true">·</span>

@@ -68,8 +68,15 @@
         ".validate": "newData.hasChildren(['configId', 'messagingEnabled', 'allowPartnerCustomText', 'panelTitle']) && newData.child('configId').val() === $configId"
       }
     },
+    "paymentConfig": {
+      "$configId": {
+        ".read": "auth != null && auth.token.email_verified === true",
+        ".write": "auth != null && auth.token.email_verified === true && (auth.token.admin === true || auth.token.email === 'manasbrahman7291@gmail.com')",
+        ".validate": "newData.hasChildren(['configId', 'enabled', 'beneficiaryName', 'upiId', 'bankName', 'instructions', 'verificationMode']) && newData.child('configId').val() === $configId && newData.child('enabled').isBoolean() && newData.child('beneficiaryName').isString() && newData.child('beneficiaryName').val().length <= 100 && newData.child('upiId').isString() && newData.child('upiId').val().length <= 100 && newData.child('bankName').isString() && newData.child('bankName').val().length <= 100 && newData.child('instructions').isString() && newData.child('instructions').val().length <= 1000 && (newData.child('verificationMode').val() === 'manual_admin_reconciliation' || newData.child('verificationMode').val() === 'bank_api')"
+      }
+    },
     "payments": {
-      ".indexOn": ["customerUid", "orderId", "razorpayOrderId", "status"],
+      ".indexOn": ["customerUid", "orderId", "razorpayOrderId", "transactionReference", "paymentMethod", "status"],
       "$paymentId": {
         ".read": "auth != null && auth.token.email_verified === true && (auth.token.admin === true || auth.token.email === 'manasbrahman7291@gmail.com' || data.child('customerUid').val() === auth.uid)",
         ".write": false
@@ -83,6 +90,10 @@
       ".read": false,
       ".write": false
     },
+    "paymentByTxnRef": {
+      ".read": false,
+      ".write": false
+    },
     "paymentIdempotency": {
       ".read": false,
       ".write": false
@@ -90,6 +101,13 @@
     "webhookEvents": {
       ".read": false,
       ".write": false
+    },
+    "paymentAuditLogs": {
+      ".indexOn": ["createdAt", "paymentId", "orderId"],
+      "$logId": {
+        ".read": "auth != null && auth.token.email_verified === true && (auth.token.admin === true || auth.token.email === 'manasbrahman7291@gmail.com')",
+        ".write": false
+      }
     }
   }
 }

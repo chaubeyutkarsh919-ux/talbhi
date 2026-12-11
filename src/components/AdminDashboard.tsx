@@ -18,10 +18,12 @@ import {
   LogOut,
   MessageSquare,
   Package,
+  QrCode,
   Search,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
+  Tag,
   Users,
   X,
 } from 'lucide-react';
@@ -68,12 +70,15 @@ import {
 } from '../lib/orderStatus';
 import { DeliveryChatPanel } from './DeliveryChatPanel';
 import { ProofImage } from './ProofImage';
+import { AdminPaymentsPanel } from './AdminPaymentsPanel';
+import { AdminCatalogPricingPanel } from './AdminCatalogPricingPanel';
 import type {
   DeliveryMessage,
   DeliveryProofRecord,
   OrderRecord,
   PaymentStatus,
   PaymentTransactionSummary,
+  Product,
   SiteMessagingConfig,
   UserProfile,
   UserRole,
@@ -81,25 +86,29 @@ import type {
 
 interface AdminDashboardProps {
   currentUser: UserProfile;
+  products: Product[];
   allOrders: OrderRecord[];
   allUsers: UserProfile[];
   allProofs: DeliveryProofRecord[];
   adminDataError?: string | null;
   messagingConfig?: SiteMessagingConfig;
+  onCatalogUpdated?: () => void;
   onRetryAdminDataSync?: () => Promise<void>;
   onAdminSessionEnded: () => void;
   onOpenSiteStudio?: () => void;
 }
 
-type AdminSection = 'orders' | 'monitoring' | 'chats' | 'users' | 'security';
+type AdminSection = 'orders' | 'payments' | 'catalog' | 'monitoring' | 'chats' | 'users' | 'security';
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   currentUser,
+  products,
   allOrders,
   allUsers,
   allProofs,
   adminDataError,
   messagingConfig,
+  onCatalogUpdated,
   onRetryAdminDataSync,
   onAdminSessionEnded,
   onOpenSiteStudio,
@@ -576,6 +585,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           {(
             [
               { id: 'orders', label: 'Order Management', icon: Package },
+              { id: 'payments', label: 'Payments & Bank QR', icon: QrCode },
+              { id: 'catalog', label: 'Catalog & Pricing', icon: Tag },
               { id: 'monitoring', label: 'Delivery Monitoring', icon: Camera },
               { id: 'chats', label: 'Chat Monitoring', icon: MessageSquare },
               { id: 'users', label: 'Users & Roles', icon: Users },
@@ -1248,6 +1259,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       )}
 
+      {/* SECTION 2: PAYMENTS, BANK ACCOUNT QR CONFIG & RECONCILIATION */}
+      {section === 'payments' && <AdminPaymentsPanel usersById={usersById} />}
+
+      {/* SECTION 3: CATALOG & LIVE CUSTOMER PRICING */}
+      {section === 'catalog' && (
+        <AdminCatalogPricingPanel
+          products={products}
+          onCatalogUpdated={onCatalogUpdated}
+          onOpenSiteStudio={onOpenSiteStudio}
+        />
+      )}
+
       {/* SECTION 5: SECURITY, SESSIONS & TOTP MFA */}
       {section === 'security' && (
         <div className="space-y-6">
@@ -1567,11 +1590,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </p>
                   <p className="text-stone-600 dark:text-stone-300">
                     Payment:{' '}
-                    {inspectedOrder.paymentMethod === 'upi_instant'
-                      ? 'UPI Instant'
-                      : inspectedOrder.paymentMethod === 'card'
-                        ? 'Card'
-                        : 'Online Payment'}{' '}
+                    {inspectedOrder.paymentMethod === 'upi_qr'
+                      ? 'Bank Account / UPI QR'
+                      : inspectedOrder.paymentMethod === 'upi_instant'
+                        ? 'UPI Instant'
+                        : inspectedOrder.paymentMethod === 'card'
+                          ? 'Card'
+                          : 'Online Payment'}{' '}
                     · Handoff PIN:{' '}
                     <span className="font-mono font-semibold text-stone-900 dark:text-stone-100">
                       {inspectedOrder.deliveryPin}
@@ -1605,6 +1630,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           Tx: {inspectedPayment.transaction.paymentId}
                         </p>
                       )}
+                      {inspectedPayment.transaction?.transactionReference && (
+                        <p className="font-mono text-[11px] font-semibold text-amber-800 dark:text-amber-300 truncate">
+                          UPI UTR: {inspectedPayment.transaction.transactionReference}
+                        </p>
+                      )}
                       {inspectedPayment.transaction?.razorpayPaymentId && (
                         <p className="font-mono text-[11px] text-stone-500 dark:text-stone-400 truncate">
                           Razorpay: {inspectedPayment.transaction.razorpayPaymentId}
@@ -1614,6 +1644,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <p className="font-mono text-[11px] text-stone-600 dark:text-stone-300 truncate">
                           Refund ID: {inspectedPayment.transaction.refundId}
                         </p>
+                      )}
+                      {inspectedOrder.paymentMethod === 'upi_qr' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInspectOrderId(null);
+                            setSection('payments');
+                          }}
+                          className="mt-1 min-h-[34px] px-3 py-1.5 rounded-lg border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 font-semibold"
+                        >
+                          Open Payments &amp; Bank QR Reconciliation
+                        </button>
                       )}
                       {inspectedPayment.paymentStatus === 'PAID' &&
                         inspectedPayment.transaction?.razorpayPaymentId && (

@@ -2,25 +2,25 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {
   AuthoritativeProduct,
+  BankQrPaymentStoreAdapter,
   IdempotencyRecord,
+  PaymentAuditLogEntry,
   PaymentRecord,
   PaymentStatus,
-  PaymentStoreAdapter,
+  TxnRefClaimRecord,
+  UpiPaymentConfigRecord,
 } from '../functions/src/payments.ts';
 
 interface PersistedPaymentStoreData {
+  upiConfig: UpiPaymentConfigRecord | null;
+  products: Record<string, Record<string, unknown>>;
   payments: Record<string, PaymentRecord>;
   paymentByOrder: Record<string, string>;
   paymentByRazorpayOrder: Record<string, string>;
+  paymentByTxnRef: Record<string, TxnRefClaimRecord>;
   idempotency: Record<string, IdempotencyRecord>;
   webhookEvents: Record<string, boolean>;
-  auditLogs: Array<{
-    event: string;
-    actorUid: string;
-    outcome: 'SUCCESS' | 'DENIED';
-    detail: string;
-    createdAt: number;
-  }>;
+  auditLogs: PaymentAuditLogEntry[];
 }
 
 const STORE_DIR = path.resolve(process.cwd(), '.talbhi-server');
@@ -30,9 +30,12 @@ function loadLocalStore(): PersistedPaymentStoreData {
   try {
     if (!fs.existsSync(STORE_FILE)) {
       return {
+        upiConfig: null,
+        products: {},
         payments: {},
         paymentByOrder: {},
         paymentByRazorpayOrder: {},
+        paymentByTxnRef: {},
         idempotency: {},
         webhookEvents: {},
         auditLogs: [],
@@ -41,22 +44,58 @@ function loadLocalStore(): PersistedPaymentStoreData {
     const raw = fs.readFileSync(STORE_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<PersistedPaymentStoreData>;
     return {
+      upiConfig: parsed.upiConfig || null,
+      products: parsed.products || {},
       payments: parsed.payments || {},
       paymentByOrder: parsed.paymentByOrder || {},
       paymentByRazorpayOrder: parsed.paymentByRazorpayOrder || {},
+      paymentByTxnRef: parsed.paymentByTxnRef || {},
       idempotency: parsed.idempotency || {},
       webhookEvents: parsed.webhookEvents || {},
       auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
     };
   } catch {
     return {
+      upiConfig: null,
+      products: {},
       payments: {},
       paymentByOrder: {},
       paymentByRazorpayOrder: {},
+      paymentByTxnRef: {},
       idempotency: {},
       webhookEvents: {},
       auditLogs: [],
     };
+  }
+}
+
+export function listLocalProductOverrides(): Array<Record<string, unknown>> {
+  const store = loadLocalStore();
+  return Object.values(store.products);
+}
+
+export function saveLocalProductOverride(product: Record<string, unknown>): Record<string, unknown> {
+  const id = String(product.id || '').trim();
+  if (!id) throw new Error('Product id is required.');
+  const store = loadLocalStore();
+  const saved = {
+    ...store.products[id],
+    ...product,
+    id,
+    updatedAt: Date.now(),
+  };
+  store.products[id] = saved;
+  saveLocalStore(store);
+  return saved;
+}
+
+export function deleteLocalProductOverride(productId: string): void {
+  const id = String(productId || '').trim();
+  if (!id) return;
+  const store = loadLocalStore();
+  if (store.products[id]) {
+    delete store.products[id];
+    saveLocalStore(store);
   }
 }
 
@@ -72,11 +111,30 @@ function sanitizeKey(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
 }
 
-export function createFileBackedPaymentStore(): PaymentStoreAdapter {
+export function createFileBackedPaymentStore(): BankQrPaymentStoreAdapter {
   return {
-    async getProduct(_productId: string): Promise<AuthoritativeProduct | null> {
-      // Returns null so calculateAuthoritativeOrderTotals uses server DEFAULT_AUTHORITATIVE_PRODUCTS
-      return null;
+    async getProduct(productId: string): Promise<AuthoritativeProduct | null> {
+      const store = loadLocalStore();
+      const data = store.products[productId];
+      if (!data) return null;
+      return {
+        id: String(data.id || productId),
+        name: String(data.name || ''),
+        price: Number(data.price),
+        isActive: data.isActive !== false,
+        stockCount: typeof data.stockCount === 'number' ? data.stockCount : undefined,
+      };
+    },
+
+    async getUpiPaymentConfig(): Promise<UpiPaymentConfigRecord | null> {
+      const store = loadLocalStore();
+      return store.upiConfig ? { ...store.upiConfig } : null;
+    },
+
+    async saveUpiPaymentConfig(config: UpiPaymentConfigRecord): Promise<void> {
+      const store = loadLocalStore();
+      store.upiConfig = { ...config };
+      saveLocalStore(store);
     },
 
     async getPayment(paymentId: string): Promise<PaymentRecord | null> {
@@ -98,6 +156,37 @@ export function createFileBackedPaymentStore(): PaymentStoreAdapter {
       return (
         Object.values(store.payments).find((p) => p.razorpayOrderId === razorpayOrderId) || null
       );
+    },
+
+    async getPaymentByTxnRef(normalizedTxnRef: string): Promise<PaymentRecord | null> {
+      const key = normalizedTxnRef.replace(/[^A-Z0-9]/g, '').toUpperCase();
+      if (!key) return null;
+      const store = loadLocalStore();
+      const claim = store.paymentByTxnRef[key];
+      if (claim && store.payments[claim.paymentId]) {
+        return { ...store.payments[claim.paymentId] };
+      }
+      return (
+        Object.values(store.payments).find((p) => p.transactionReference === key) || null
+      );
+    },
+
+    async claimTransactionReference(record: TxnRefClaimRecord): Promise<{
+      claimed: boolean;
+      existing?: TxnRefClaimRecord | null;
+    }> {
+      const key = record.transactionReference.replace(/[^A-Z0-9]/g, '').toUpperCase();
+      const store = loadLocalStore();
+      const existing = store.paymentByTxnRef[key];
+      if (existing) {
+        if (existing.paymentId === record.paymentId) {
+          return { claimed: true, existing: { ...existing } };
+        }
+        return { claimed: false, existing: { ...existing } };
+      }
+      store.paymentByTxnRef[key] = { ...record, transactionReference: key };
+      saveLocalStore(store);
+      return { claimed: true, existing: { ...record, transactionReference: key } };
     },
 
     async savePayment(record: PaymentRecord): Promise<void> {
@@ -168,7 +257,7 @@ export function createFileBackedPaymentStore(): PaymentStoreAdapter {
     },
 
     async updateOrderPaymentMetadata(): Promise<void> {
-      // No-op locally when RTDB/Firestore Admin SDK credentials are absent; browser client writes order doc after verified PAID response
+      // Local Express fallback stores payment status inside payments-store.json; client UI syncs via getPaymentStatus/reconcile
     },
 
     async claimWebhookEvent(eventKey: string): Promise<boolean> {
@@ -180,10 +269,34 @@ export function createFileBackedPaymentStore(): PaymentStoreAdapter {
       return true;
     },
 
+    async listAllPayments(limit = 200): Promise<PaymentRecord[]> {
+      const store = loadLocalStore();
+      return Object.values(store.payments)
+        .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+        .slice(0, limit);
+    },
+
+    async listPaymentAuditLogs(limit = 200): Promise<PaymentAuditLogEntry[]> {
+      const store = loadLocalStore();
+      return [...store.auditLogs].slice(0, limit);
+    },
+
     async appendPaymentAuditLog(entry): Promise<void> {
       const store = loadLocalStore();
-      store.auditLogs.unshift({ ...entry, createdAt: Date.now() });
-      store.auditLogs = store.auditLogs.slice(0, 200);
+      const now = Date.now();
+      const logEntry: PaymentAuditLogEntry = {
+        id: `paylog_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+        event: entry.event,
+        actorUid: entry.actorUid,
+        actorEmail: entry.actorEmail || '',
+        outcome: entry.outcome,
+        detail: entry.detail,
+        paymentId: entry.paymentId || '',
+        orderId: entry.orderId || '',
+        createdAt: now,
+      };
+      store.auditLogs.unshift(logEntry);
+      store.auditLogs = store.auditLogs.slice(0, 300);
       saveLocalStore(store);
     },
   };

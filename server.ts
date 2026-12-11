@@ -5,17 +5,29 @@ import http from 'node:http';
 import path from 'node:path';
 import {
   createHttpRazorpayClient,
+  handleAdminListPaymentsAndLogs,
+  handleAdminRefundBankQrPayment,
+  handleAdminVerifyBankQrPayment,
+  handleCreateBankQrPaymentOrder,
   handleCreatePaymentOrder,
   handleGetPaymentStatus,
+  handleGetPublicUpiConfig,
   handleInitiateRefund,
   handleRazorpayWebhook,
+  handleSaveUpiPaymentConfig,
+  handleSubmitUpiTransactionReference,
   handleVerifyPayment,
   PaymentServiceError,
-  type PaymentStoreAdapter,
+  type BankQrPaymentStoreAdapter,
   type RazorpayGatewayClient,
 } from './functions/src/payments.ts';
 import { createFirebasePaymentStore } from './functions/src/firebasePaymentStore.ts';
-import { createFileBackedPaymentStore } from './server/paymentFallbackStore.ts';
+import {
+  createFileBackedPaymentStore,
+  deleteLocalProductOverride,
+  listLocalProductOverrides,
+  saveLocalProductOverride,
+} from './server/paymentFallbackStore.ts';
 import {
   ADMIN_SESSION_TTL_MS,
   USER_SESSION_TTL_MS,
@@ -90,7 +102,7 @@ export interface AuthSecurityDeps {
   createSignedProofUrl?: (
     storageUri: string
   ) => Promise<{ signedUrl: string; expiresAt: number }>;
-  paymentStore?: PaymentStoreAdapter;
+  paymentStore?: BankQrPaymentStoreAdapter;
   razorpayGateway?: RazorpayGatewayClient;
 }
 
@@ -155,11 +167,16 @@ export function createTalbhiApp(deps: AuthSecurityDeps = {}) {
   app.set('trust proxy', 1);
 
   const standardJsonParser = express.json({ limit: '64kb' });
+  const upiConfigJsonParser = express.json({ limit: '1mb' });
   const proofUploadJsonParser = express.json({ limit: '12mb' });
   const webhookRawParser = express.raw({ type: 'application/json', limit: '256kb' });
   app.use((req: Request, res: Response, next: NextFunction) => {
     if (req.path === '/api/payments/webhook') {
       webhookRawParser(req, res, next);
+      return;
+    }
+    if (req.path === '/api/payments/upi-config') {
+      upiConfigJsonParser(req, res, next);
       return;
     }
     if (req.path === '/api/storage/proof-upload') {
@@ -1257,7 +1274,7 @@ export function createTalbhiApp(deps: AuthSecurityDeps = {}) {
     }
   });
 
-  function resolveServerPaymentStore(): PaymentStoreAdapter {
+  function resolveServerPaymentStore(): BankQrPaymentStoreAdapter {
     if (deps.paymentStore) return deps.paymentStore;
     const hasAdminCreds = Boolean(
       process.env.GOOGLE_APPLICATION_CREDENTIALS ||
@@ -1413,7 +1430,7 @@ export function createTalbhiApp(deps: AuthSecurityDeps = {}) {
   });
 
   app.post('/api/payments/refund', requireAdminSession, async (req: Request, res: Response) => {
-    const caller = res.locals.adminCaller as { uid: string; email: string };
+    const caller = (req as Request & { adminCaller?: ServerSessionRecord }).adminCaller!;
     const { keyId, keySecret } = resolveRazorpayServerCredentials();
     if (!deps.razorpayGateway && (!keyId || !keySecret)) {
       res.status(503).json({
@@ -1435,6 +1452,158 @@ export function createTalbhiApp(deps: AuthSecurityDeps = {}) {
         input: (req.body || {}) as Record<string, unknown>,
         store,
         gateway,
+      });
+      res.json(result);
+    } catch (err) {
+      const mapped = mapPaymentServiceHttpStatus(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  app.get('/api/payments/upi-config', async (req: Request, res: Response) => {
+    const caller = await resolveCallerIdentity(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication with verified email is required.' });
+      return;
+    }
+    try {
+      const store = resolveServerPaymentStore();
+      const result = await handleGetPublicUpiConfig({
+        caller: {
+          uid: caller.uid,
+          emailVerified: true,
+        },
+        store,
+      });
+      res.json(result);
+    } catch (err) {
+      const mapped = mapPaymentServiceHttpStatus(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  app.post('/api/payments/upi-config', requireAdminSession, async (req: Request, res: Response) => {
+    const caller = (req as Request & { adminCaller?: ServerSessionRecord }).adminCaller!;
+    try {
+      const store = resolveServerPaymentStore();
+      const result = await handleSaveUpiPaymentConfig({
+        caller: {
+          uid: caller.uid,
+          email: caller.email,
+          emailVerified: true,
+          isAdmin: true,
+        },
+        input: (req.body || {}) as Record<string, unknown>,
+        store,
+      });
+      res.json(result);
+    } catch (err) {
+      const mapped = mapPaymentServiceHttpStatus(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  app.post('/api/payments/upi-qr/create', async (req: Request, res: Response) => {
+    const caller = await resolveCallerIdentity(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication with verified email is required.' });
+      return;
+    }
+    try {
+      const store = resolveServerPaymentStore();
+      const result = await handleCreateBankQrPaymentOrder({
+        caller: {
+          uid: caller.uid,
+          email: caller.email,
+          name: caller.name,
+          emailVerified: true,
+        },
+        input: (req.body || {}) as Record<string, unknown>,
+        store,
+      });
+      res.json(result);
+    } catch (err) {
+      const mapped = mapPaymentServiceHttpStatus(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  app.post('/api/payments/upi-qr/submit-reference', async (req: Request, res: Response) => {
+    const caller = await resolveCallerIdentity(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication with verified email is required.' });
+      return;
+    }
+    try {
+      const store = resolveServerPaymentStore();
+      const result = await handleSubmitUpiTransactionReference({
+        caller: {
+          uid: caller.uid,
+          email: caller.email,
+          emailVerified: true,
+        },
+        input: (req.body || {}) as Record<string, unknown>,
+        store,
+      });
+      res.json(result);
+    } catch (err) {
+      const mapped = mapPaymentServiceHttpStatus(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  app.post('/api/payments/upi-qr/admin-verify', requireAdminSession, async (req: Request, res: Response) => {
+    const caller = (req as Request & { adminCaller?: ServerSessionRecord }).adminCaller!;
+    try {
+      const store = resolveServerPaymentStore();
+      const result = await handleAdminVerifyBankQrPayment({
+        caller: {
+          uid: caller.uid,
+          email: caller.email,
+          emailVerified: true,
+          isAdmin: true,
+        },
+        input: (req.body || {}) as Record<string, unknown>,
+        store,
+      });
+      res.json(result);
+    } catch (err) {
+      const mapped = mapPaymentServiceHttpStatus(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  app.post('/api/payments/upi-qr/admin-refund', requireAdminSession, async (req: Request, res: Response) => {
+    const caller = (req as Request & { adminCaller?: ServerSessionRecord }).adminCaller!;
+    try {
+      const store = resolveServerPaymentStore();
+      const result = await handleAdminRefundBankQrPayment({
+        caller: {
+          uid: caller.uid,
+          email: caller.email,
+          emailVerified: true,
+          isAdmin: true,
+        },
+        input: (req.body || {}) as Record<string, unknown>,
+        store,
+      });
+      res.json(result);
+    } catch (err) {
+      const mapped = mapPaymentServiceHttpStatus(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  app.get('/api/payments/upi-qr/admin-list', requireAdminSession, async (req: Request, res: Response) => {
+    try {
+      const store = resolveServerPaymentStore();
+      const result = await handleAdminListPaymentsAndLogs({
+        caller: {
+          uid: (req as Request & { adminCaller?: ServerSessionRecord }).adminCaller!.uid,
+          emailVerified: true,
+          isAdmin: true,
+        },
+        store,
       });
       res.json(result);
     } catch (err) {
@@ -1471,6 +1640,102 @@ export function createTalbhiApp(deps: AuthSecurityDeps = {}) {
       res.status(mapped.status).json({ error: mapped.message });
     }
   });
+
+  app.get('/api/catalog/products', (_req: Request, res: Response) => {
+    res.json({ products: listLocalProductOverrides() });
+  });
+
+  app.post('/api/admin/products', requireAdminSession, async (req: Request, res: Response) => {
+    const adminCaller = (req as Request & { adminCaller?: ServerSessionRecord }).adminCaller!;
+    const body = (req.body || {}) as Record<string, unknown>;
+    const rawId = typeof body.id === 'string' ? body.id.trim().toLowerCase() : '';
+    const cleanId = rawId
+      .replace(/[^a-z0-9_-]/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 64);
+
+    if (!cleanId) {
+      res.status(400).json({ error: 'Valid product ID is required.' });
+      return;
+    }
+
+    const price = Number(body.price);
+    const stockCount = Number(body.stockCount);
+    if (!Number.isFinite(price) || price < 1 || price > 50000) {
+      res.status(400).json({ error: 'Product price must be between ₹1 and ₹50,000.' });
+      return;
+    }
+
+    const normalized = {
+      id: cleanId,
+      name: String(body.name || 'Untitled Pack').trim().slice(0, 80) || 'Untitled Pack',
+      brandName: String(body.brandName || 'Marlboro').trim().slice(0, 40) || 'Marlboro',
+      brandLine:
+        String(body.brandLine || 'Godfrey Phillips · PMI').trim().slice(0, 80) ||
+        'Godfrey Phillips · PMI',
+      brandGroup: 'Marlboro',
+      category: String(body.category || 'Full Bold').trim().slice(0, 40),
+      packSize: String(body.packSize || '20 Sticks').trim().slice(0, 30) || '20 Sticks',
+      strengthLabel: String(body.strengthLabel || 'Balanced').trim().slice(0, 40) || 'Balanced',
+      nicotineMg: String(body.nicotineMg || '0.7 mg').trim().slice(0, 20) || '0.7 mg',
+      tarMg: String(body.tarMg || '8 mg').trim().slice(0, 20) || '8 mg',
+      price: Math.round(price),
+      accentTone: /^#[0-9a-fA-F]{6}$/.test(String(body.accentTone || '').trim())
+        ? String(body.accentTone).trim().toUpperCase()
+        : '#1F2937',
+      description:
+        String(body.description || 'Climate-sealed pack dispatched from the TALBHI hub.')
+          .trim()
+          .slice(0, 400) || 'Climate-sealed pack dispatched from the TALBHI hub.',
+      tastingNotes:
+        String(body.tastingNotes || 'Smooth Virginia · Clean finish').trim().slice(0, 160) ||
+        'Smooth Virginia · Clean finish',
+      stockCount: Number.isFinite(stockCount)
+        ? Math.max(0, Math.min(1000, Math.round(stockCount)))
+        : 20,
+      isActive: body.isActive !== false,
+      ...(typeof body.imageUrl === 'string' && body.imageUrl.trim()
+        ? { imageUrl: body.imageUrl.trim().slice(0, 500) }
+        : {}),
+      ...(typeof body.tag === 'string' && body.tag.trim()
+        ? { tag: body.tag.trim().slice(0, 40) }
+        : {}),
+    };
+
+    const saved = saveLocalProductOverride(normalized);
+    appendAuditLog({
+      event: 'ADMIN_CATALOG_PRODUCT_UPDATED',
+      actorUid: adminCaller.uid,
+      actorEmail: adminCaller.email,
+      role: 'ADMIN',
+      outcome: 'SUCCESS',
+      ipMasked: maskIp(req.ip),
+      detail: `Updated catalog product ${cleanId} (price=₹${normalized.price}, stock=${normalized.stockCount}, active=${String(normalized.isActive)})`,
+    });
+
+    res.json({ ok: true, product: saved });
+  });
+
+  app.delete(
+    '/api/admin/products/:productId',
+    requireAdminSession,
+    async (req: Request, res: Response) => {
+      const adminCaller = (req as Request & { adminCaller?: ServerSessionRecord }).adminCaller!;
+      const cleanId = String(req.params.productId || '').trim();
+      deleteLocalProductOverride(cleanId);
+      appendAuditLog({
+        event: 'ADMIN_CATALOG_PRODUCT_DELETED',
+        actorUid: adminCaller.uid,
+        actorEmail: adminCaller.email,
+        role: 'ADMIN',
+        outcome: 'SUCCESS',
+        ipMasked: maskIp(req.ip),
+        detail: `Deleted custom product override ${cleanId}`,
+      });
+      res.json({ ok: true });
+    }
+  );
 
   // Ensure any unknown /api/admin/* route strictly enforces 401/403 rather than falling through to SPA HTML
   app.use('/api/admin', requireAdminSession, (_req: Request, res: Response) => {

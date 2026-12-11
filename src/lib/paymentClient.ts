@@ -1,7 +1,12 @@
 import { off, onValue, ref } from 'firebase/database';
 import { httpsCallable } from 'firebase/functions';
 import { auth, functions, rtdb } from './firebase';
-import type { PaymentStatus, PaymentTransactionSummary } from '../types/talbhi';
+import type {
+  PaymentAuditLogEntry,
+  PaymentStatus,
+  PaymentTransactionSummary,
+  PublicUpiPaymentConfig,
+} from '../types/talbhi';
 
 export interface RazorpayCheckoutSuccessPayload {
   razorpay_payment_id: string;
@@ -74,6 +79,22 @@ export interface PendingCheckoutSession {
   idempotencyKey: string;
   amountRupees: number;
   createdAt: number;
+  paymentMethod?: 'upi_qr' | 'razorpay';
+}
+
+export interface CreateBankQrPaymentResponse extends PaymentTransactionSummary {
+  reused: boolean;
+}
+
+export interface SubmitUpiReferenceResponse extends PaymentTransactionSummary {
+  alreadySubmitted: boolean;
+  requiresManualReconciliation: boolean;
+}
+
+export interface AdminPaymentsOverviewResponse {
+  config: PublicUpiPaymentConfig;
+  payments: PaymentTransactionSummary[];
+  auditLogs: PaymentAuditLogEntry[];
 }
 
 let razorpayScriptPromise: Promise<void> | null = null;
@@ -130,7 +151,7 @@ export function loadPendingCheckoutSession(uid: string): PendingCheckoutSession 
     const raw = window.localStorage.getItem(getPendingKey(uid));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PendingCheckoutSession>;
-    if (!parsed.orderId || !parsed.paymentId || !parsed.razorpayOrderId) return null;
+    if (!parsed.orderId || !parsed.paymentId) return null;
     // Expire stale pending sessions older than 6 hours
     if (parsed.createdAt && Date.now() - parsed.createdAt > 6 * 60 * 60 * 1000) {
       window.localStorage.removeItem(getPendingKey(uid));
@@ -179,29 +200,39 @@ function isCloudFunctionUnavailableError(err: unknown): boolean {
   );
 }
 
-async function postPaymentApiFallback<TResponse>(
+async function requestPaymentApiFallback<TResponse>(
   path: string,
-  payload: unknown
+  method: 'GET' | 'POST',
+  payload?: unknown
 ): Promise<TResponse> {
   const token = await auth.currentUser?.getIdToken().catch(() => '');
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
     'X-Requested-With': 'TALBHI-App',
   };
+  if (method === 'POST') {
+    headers['Content-Type'] = 'application/json';
+  }
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
   const res = await fetch(path, {
-    method: 'POST',
+    method,
     credentials: 'include',
     headers,
-    body: JSON.stringify(payload),
+    body: method === 'POST' ? JSON.stringify(payload ?? {}) : undefined,
   });
   const json = (await res.json().catch(() => ({}))) as { error?: string } & TResponse;
   if (!res.ok) {
     throw new Error(json.error || `Payment request failed (HTTP ${res.status}).`);
   }
   return json as TResponse;
+}
+
+async function postPaymentApiFallback<TResponse>(
+  path: string,
+  payload: unknown
+): Promise<TResponse> {
+  return requestPaymentApiFallback<TResponse>(path, 'POST', payload);
 }
 
 export async function callCreatePaymentOrder(params: {
@@ -280,12 +311,171 @@ export async function callInitiateRefund(params: {
   }
 }
 
+export async function callGetPublicUpiConfig(): Promise<PublicUpiPaymentConfig> {
+  try {
+    const fn = httpsCallable<Record<string, never>, PublicUpiPaymentConfig>(
+      functions,
+      'getPublicUpiConfig'
+    );
+    const res = await fn({});
+    return res.data;
+  } catch (err) {
+    if (!isCloudFunctionUnavailableError(err)) throw err;
+    return requestPaymentApiFallback<PublicUpiPaymentConfig>('/api/payments/upi-config', 'GET');
+  }
+}
+
+export async function callSaveUpiPaymentConfig(params: {
+  enabled: boolean;
+  beneficiaryName: string;
+  upiId: string;
+  bankName: string;
+  accountNumber?: string;
+  accountNumberMasked?: string;
+  ifscCode?: string;
+  customQrImageUrl?: string;
+  instructions?: string;
+  verificationMode?: 'manual_admin_reconciliation' | 'bank_api';
+}): Promise<PublicUpiPaymentConfig> {
+  try {
+    const fn = httpsCallable<typeof params, PublicUpiPaymentConfig>(
+      functions,
+      'saveUpiPaymentConfig'
+    );
+    const res = await fn(params);
+    return res.data;
+  } catch (err) {
+    if (!isCloudFunctionUnavailableError(err)) throw err;
+    return postPaymentApiFallback<PublicUpiPaymentConfig>('/api/payments/upi-config', params);
+  }
+}
+
+export async function callCreateBankQrPaymentOrder(params: {
+  orderId: string;
+  idempotencyKey: string;
+  items: Array<{ productId: string; quantity: number }>;
+  expectedAmountRupees: number;
+  orderMetadata: {
+    customerName: string;
+    receiverPhone: string;
+    deliveryAddress: string;
+    deliveryInstructions: string;
+  };
+}): Promise<CreateBankQrPaymentResponse> {
+  try {
+    const fn = httpsCallable<typeof params, CreateBankQrPaymentResponse>(
+      functions,
+      'createBankQrPaymentOrder'
+    );
+    const res = await fn(params);
+    return res.data;
+  } catch (err) {
+    if (!isCloudFunctionUnavailableError(err)) throw err;
+    return postPaymentApiFallback<CreateBankQrPaymentResponse>('/api/payments/upi-qr/create', params);
+  }
+}
+
+export async function callSubmitUpiTransactionReference(params: {
+  paymentId: string;
+  orderId: string;
+  transactionReference: string;
+  supportingNote?: string;
+}): Promise<SubmitUpiReferenceResponse> {
+  try {
+    const fn = httpsCallable<typeof params, SubmitUpiReferenceResponse>(
+      functions,
+      'submitUpiTransactionReference'
+    );
+    const res = await fn(params);
+    return res.data;
+  } catch (err) {
+    if (!isCloudFunctionUnavailableError(err)) throw err;
+    return postPaymentApiFallback<SubmitUpiReferenceResponse>(
+      '/api/payments/upi-qr/submit-reference',
+      params
+    );
+  }
+}
+
+export async function callAdminVerifyBankQrPayment(params: {
+  paymentId: string;
+  decision: 'approve' | 'reject';
+  transactionReference?: string;
+  verifiedAmountRupees?: number;
+  reconciliationNotes?: string;
+  rejectionReason?: string;
+}): Promise<PaymentTransactionSummary> {
+  try {
+    const fn = httpsCallable<typeof params, PaymentTransactionSummary>(
+      functions,
+      'adminVerifyBankQrPayment'
+    );
+    const res = await fn(params);
+    return res.data;
+  } catch (err) {
+    if (!isCloudFunctionUnavailableError(err)) throw err;
+    return postPaymentApiFallback<PaymentTransactionSummary>(
+      '/api/payments/upi-qr/admin-verify',
+      params
+    );
+  }
+}
+
+export async function callAdminRefundBankQrPayment(params: {
+  paymentId: string;
+  action: 'initiate' | 'complete';
+  refundId?: string;
+  reason?: string;
+}): Promise<PaymentTransactionSummary> {
+  try {
+    const fn = httpsCallable<typeof params, PaymentTransactionSummary>(
+      functions,
+      'adminRefundBankQrPayment'
+    );
+    const res = await fn(params);
+    return res.data;
+  } catch (err) {
+    if (!isCloudFunctionUnavailableError(err)) throw err;
+    return postPaymentApiFallback<PaymentTransactionSummary>(
+      '/api/payments/upi-qr/admin-refund',
+      params
+    );
+  }
+}
+
+export async function callAdminListPaymentsAndLogs(): Promise<AdminPaymentsOverviewResponse> {
+  try {
+    const fn = httpsCallable<Record<string, never>, AdminPaymentsOverviewResponse>(
+      functions,
+      'adminListPaymentsAndLogs'
+    );
+    const res = await fn({});
+    return res.data;
+  } catch (err) {
+    if (!isCloudFunctionUnavailableError(err)) throw err;
+    return requestPaymentApiFallback<AdminPaymentsOverviewResponse>(
+      '/api/payments/upi-qr/admin-list',
+      'GET'
+    );
+  }
+}
+
+export function isPaymentSettled(status?: PaymentStatus | string | null): boolean {
+  return status === 'VERIFIED' || status === 'PAID';
+}
+
 export function formatPaymentStatusLabel(status?: PaymentStatus | string | null): string {
   switch (status) {
     case 'CREATED':
       return 'Payment Created';
     case 'PENDING':
-      return 'Awaiting Payment';
+      return 'Awaiting UPI Payment';
+    case 'UNDER_REVIEW':
+      return 'Under Review';
+    case 'VERIFIED':
+      return 'Verified & Paid';
+    case 'REJECTED':
+      return 'Payment Rejected';
     case 'PAID':
       return 'Paid (Verified)';
     case 'FAILED':
@@ -303,11 +493,14 @@ export function formatPaymentStatusLabel(status?: PaymentStatus | string | null)
 
 export function getPaymentStatusTone(status?: PaymentStatus | string | null): string {
   switch (status) {
+    case 'VERIFIED':
     case 'PAID':
       return 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60';
+    case 'REJECTED':
     case 'FAILED':
     case 'CANCELLED':
       return 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/50 dark:text-red-300 dark:border-red-800/60';
+    case 'UNDER_REVIEW':
     case 'REFUND_PENDING':
     case 'PENDING':
     case 'CREATED':

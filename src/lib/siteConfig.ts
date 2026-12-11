@@ -1,6 +1,6 @@
 import { ref, remove, set } from 'firebase/database';
 import { deleteDoc, doc, serverTimestamp, setDoc, writeBatch } from 'firebase/firestore';
-import { db, rtdb } from './firebase';
+import { auth, db, rtdb } from './firebase';
 import type { Product, SiteMessagingConfig } from '../types/talbhi';
 
 export const DEFAULT_PREDEFINED_MESSAGES: string[] = [
@@ -84,6 +84,20 @@ export function mergeCatalogProducts(
   return [...mergedBase, ...extraProducts];
 }
 
+export async function fetchServerCatalogProducts(): Promise<Product[]> {
+  try {
+    const res = await fetch('/api/catalog/products', {
+      credentials: 'include',
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { products?: Product[] };
+    return Array.isArray(data.products) ? data.products : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function saveCatalogProduct(product: Product): Promise<void> {
   const cleanId = product.id
     .trim()
@@ -133,20 +147,60 @@ export async function saveCatalogProduct(product: Product): Promise<void> {
     firestorePayload.tag = cleanTag;
   }
 
-  const batch = writeBatch(db);
-  batch.set(doc(db, 'products', cleanId), firestorePayload);
-  batch.set(doc(db, 'inventory', cleanId), {
-    productId: cleanId,
-    stockCount: cleanStock,
-    updatedAt: serverTimestamp(),
-  });
-  await batch.commit();
+  let savedToServer = false;
+  let savedToFirestore = false;
+  let firestoreError: unknown = null;
+
+  try {
+    const token = await auth.currentUser?.getIdToken().catch(() => '');
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'TALBHI-App',
+    };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    const res = await fetch('/api/admin/products', {
+      method: 'POST',
+      credentials: 'include',
+      headers,
+      body: JSON.stringify({
+        ...firestorePayload,
+        updatedAt: Date.now(),
+      }),
+    });
+    if (res.ok) {
+      savedToServer = true;
+    }
+  } catch {
+    // Express API optional in static Firebase Hosting deployments
+  }
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'products', cleanId), firestorePayload);
+    batch.set(doc(db, 'inventory', cleanId), {
+      productId: cleanId,
+      stockCount: cleanStock,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    savedToFirestore = true;
+  } catch (err) {
+    firestoreError = err;
+  }
 
   if (rtdb) {
     void set(ref(rtdb, `products/${cleanId}`), {
       ...firestorePayload,
       updatedAt: Date.now(),
     }).catch(() => {});
+  }
+
+  if (!savedToServer && !savedToFirestore) {
+    throw firestoreError instanceof Error
+      ? firestoreError
+      : new Error('Unable to save catalog product.');
   }
 }
 
@@ -160,7 +214,21 @@ export async function updateProductStockOnly(productId: string, nextStock: numbe
 }
 
 export async function deleteCatalogProduct(productId: string): Promise<void> {
-  await deleteDoc(doc(db, 'products', productId));
+  try {
+    const token = await auth.currentUser?.getIdToken().catch(() => '');
+    const headers: Record<string, string> = {
+      'X-Requested-With': 'TALBHI-App',
+    };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    await fetch(`/api/admin/products/${encodeURIComponent(productId)}`, {
+      method: 'DELETE',
+      credentials: 'include',
+      headers,
+    });
+  } catch {
+    // Ignore if running without Node server
+  }
+  await deleteDoc(doc(db, 'products', productId)).catch(() => {});
   if (rtdb) {
     void remove(ref(rtdb, `products/${productId}`)).catch(() => {});
   }

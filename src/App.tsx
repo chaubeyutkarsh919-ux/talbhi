@@ -23,6 +23,7 @@ import {
   SlidersHorizontal,
   Store,
 } from 'lucide-react';
+import { off, onValue, ref } from 'firebase/database';
 import {
   adminGoogleProvider,
   auth,
@@ -30,10 +31,15 @@ import {
   googleProvider,
   handleFirestoreError,
   OperationType,
+  rtdb,
 } from './lib/firebase';
 import { toMillis } from './lib/orderStatus';
 import { TALBHI_CATALOG } from './data/catalog';
-import { DEFAULT_SITE_MESSAGING_CONFIG, mergeCatalogProducts } from './lib/siteConfig';
+import {
+  DEFAULT_SITE_MESSAGING_CONFIG,
+  fetchServerCatalogProducts,
+  mergeCatalogProducts,
+} from './lib/siteConfig';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { CustomerLoginPage, type LoginPageMode } from './components/CustomerLoginPage';
 import { CatalogView } from './components/CatalogView';
@@ -169,6 +175,8 @@ function TalbhiShell() {
 
   const [inventoryById, setInventoryById] = useState<Record<string, number>>({});
   const [firestoreProducts, setFirestoreProducts] = useState<Product[]>([]);
+  const [rtdbProducts, setRtdbProducts] = useState<Product[]>([]);
+  const [serverProducts, setServerProducts] = useState<Product[]>([]);
   const [messagingConfig, setMessagingConfig] = useState<SiteMessagingConfig>(
     DEFAULT_SITE_MESSAGING_CONFIG
   );
@@ -478,8 +486,15 @@ function TalbhiShell() {
     return () => unsub();
   }, [authReady, user]);
 
+  const refreshServerCatalogProducts = async () => {
+    const list = await fetchServerCatalogProducts();
+    setServerProducts(list);
+  };
+
   // Public inventory, product catalog overrides, and site-wide messaging rules
   useEffect(() => {
+    void refreshServerCatalogProducts();
+
     const unsubInventory = onSnapshot(
       collection(db, 'inventory'),
       (snapshot) => {
@@ -508,6 +523,26 @@ function TalbhiShell() {
       }
     );
 
+    let unsubRtdbProducts: (() => void) | null = null;
+    if (rtdb) {
+      const rtdbProdRef = ref(rtdb, 'products');
+      const rtdbCb = onValue(
+        rtdbProdRef,
+        (snap) => {
+          if (!snap.exists()) {
+            setRtdbProducts([]);
+            return;
+          }
+          const val = snap.val() as Record<string, Product>;
+          setRtdbProducts(Object.values(val).filter((p) => p && typeof p.id === 'string'));
+        },
+        () => {
+          // Non-fatal fallback
+        }
+      );
+      unsubRtdbProducts = () => off(rtdbProdRef, 'value', rtdbCb);
+    }
+
     const unsubMessagingConfig = onSnapshot(
       doc(db, 'siteConfig', 'messaging'),
       (snap) => {
@@ -534,6 +569,7 @@ function TalbhiShell() {
     return () => {
       unsubInventory();
       unsubProducts();
+      if (unsubRtdbProducts) unsubRtdbProducts();
       unsubMessagingConfig();
     };
   }, []);
@@ -771,10 +807,35 @@ function TalbhiShell() {
     }
   }, [authReady, claimsReady, user, activeRole, activeView]);
 
+  const mergedOverrides = useMemo(() => {
+    const byId = new Map<string, Product & { updatedAt?: unknown }>();
+    const ingest = (list: Array<Product & { updatedAt?: unknown }>) => {
+      for (const item of list) {
+        if (!item?.id) continue;
+        const prev = byId.get(item.id);
+        if (!prev || toMillis(item.updatedAt) >= toMillis(prev.updatedAt)) {
+          byId.set(item.id, item);
+        }
+      }
+    };
+    ingest(firestoreProducts as Array<Product & { updatedAt?: unknown }>);
+    ingest(rtdbProducts as Array<Product & { updatedAt?: unknown }>);
+    ingest(serverProducts as Array<Product & { updatedAt?: unknown }>);
+    return Array.from(byId.values());
+  }, [firestoreProducts, rtdbProducts, serverProducts]);
+
   const allManagedProducts = useMemo(
-    () => mergeCatalogProducts(TALBHI_CATALOG, firestoreProducts, inventoryById),
-    [firestoreProducts, inventoryById]
+    () => mergeCatalogProducts(TALBHI_CATALOG, mergedOverrides, inventoryById),
+    [mergedOverrides, inventoryById]
   );
+
+  const syncedCart = useMemo(() => {
+    const byId = new Map(allManagedProducts.map((p) => [p.id, p]));
+    return cart.map((item) => {
+      const latest = byId.get(item.product.id);
+      return latest ? { ...item, product: latest } : item;
+    });
+  }, [cart, allManagedProducts]);
 
   const catalogWithStock = useMemo(
     () => allManagedProducts.filter((item) => item.isActive !== false),
@@ -1207,7 +1268,7 @@ function TalbhiShell() {
         {activeView === 'catalog' && (
           <CatalogView
             products={catalogWithStock}
-            cart={cart}
+            cart={syncedCart}
             activeAddress={activeAddress}
             isSignedIn={Boolean(user)}
             messagingConfig={messagingConfig}
@@ -1234,7 +1295,7 @@ function TalbhiShell() {
 
         {activeView === 'payment' && (
           <PaymentGatewayView
-            items={cart}
+            items={syncedCart}
             stockById={stockById}
             user={user}
             activeAddress={activeAddress}
@@ -1298,6 +1359,7 @@ function TalbhiShell() {
                 products={allManagedProducts}
                 allOrders={adminOrders}
                 messagingConfig={messagingConfig}
+                onCatalogUpdated={() => void refreshServerCatalogProducts()}
                 onOpenOperationsConsole={() => navigateToView('admin')}
                 onPreviewStorefront={() => navigateToView('catalog')}
               />
@@ -1311,11 +1373,13 @@ function TalbhiShell() {
                     role: 'admin',
                   }
                 }
+                products={allManagedProducts}
                 allOrders={adminOrders}
                 allUsers={adminUsers}
                 allProofs={adminProofs}
                 adminDataError={adminDataError}
                 messagingConfig={messagingConfig}
+                onCatalogUpdated={() => void refreshServerCatalogProducts()}
                 onRetryAdminDataSync={handleRetryAdminDataSync}
                 onAdminSessionEnded={handleAdminSessionEnded}
                 onOpenSiteStudio={() => navigateToView('admin_studio')}
@@ -1419,7 +1483,7 @@ function TalbhiShell() {
       <CartDrawer
         open={cartOpen}
         onClose={() => setCartOpen(false)}
-        items={cart}
+        items={syncedCart}
         stockById={stockById}
         user={user}
         activeAddress={activeAddress}

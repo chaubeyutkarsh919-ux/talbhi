@@ -16,6 +16,7 @@ import {
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { isSafeImageUrl } from '../lib/imageUpload';
 import {
+  callGetPaymentStatus,
   formatPaymentStatusLabel,
   getPaymentStatusTone,
   subscribeOrderPaymentRecord,
@@ -93,8 +94,29 @@ export const LiveTrackingView: React.FC<LiveTrackingViewProps> = ({
       setOrderPaymentInfo({ paymentStatus: null, paymentId: null, transaction: null });
       return;
     }
-    return subscribeOrderPaymentRecord(order.orderId, setOrderPaymentInfo);
-  }, [order?.orderId, currentUserUid]);
+    const unsub = subscribeOrderPaymentRecord(order.orderId, (data) => {
+      if (data.paymentStatus || data.transaction) {
+        setOrderPaymentInfo(data);
+      }
+    });
+    let cancelled = false;
+    callGetPaymentStatus({ orderId: order.orderId, paymentId: order.paymentId })
+      .then((tx) => {
+        if (cancelled) return;
+        setOrderPaymentInfo({
+          paymentStatus: tx.status,
+          paymentId: tx.paymentId,
+          transaction: tx,
+        });
+      })
+      .catch(() => {
+        // Fallback to RTDB subscription / Firestore order paymentStatus
+      });
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [order?.orderId, order?.paymentId, currentUserUid]);
 
   useEffect(() => {
     if (!order?.orderId || !currentUserUid) {
@@ -511,7 +533,7 @@ export const LiveTrackingView: React.FC<LiveTrackingViewProps> = ({
               </div>
             </div>
 
-            {(orderPaymentInfo.paymentStatus || orderPaymentInfo.transaction) && (
+            {(orderPaymentInfo.paymentStatus || order.paymentStatus || orderPaymentInfo.transaction) && (
               <div className="pt-3 border-t border-stone-200 dark:border-stone-800 space-y-2 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-stone-800 dark:text-stone-200">
@@ -519,12 +541,25 @@ export const LiveTrackingView: React.FC<LiveTrackingViewProps> = ({
                   </span>
                   <span
                     className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border ${getPaymentStatusTone(
-                      orderPaymentInfo.paymentStatus
+                      orderPaymentInfo.paymentStatus || order.paymentStatus
                     )}`}
                   >
-                    {formatPaymentStatusLabel(orderPaymentInfo.paymentStatus)}
+                    {formatPaymentStatusLabel(orderPaymentInfo.paymentStatus || order.paymentStatus)}
                   </span>
                 </div>
+
+                {(orderPaymentInfo.paymentStatus || order.paymentStatus) === 'UNDER_REVIEW' && (
+                  <p className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-900/50 text-amber-950 dark:text-amber-200 leading-relaxed">
+                    Your UPI transaction reference is under administrator reconciliation. Dispatch begins once payment is marked <strong>VERIFIED</strong>.
+                  </p>
+                )}
+
+                {(orderPaymentInfo.paymentStatus || order.paymentStatus) === 'REJECTED' && (
+                  <p className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/50 text-red-700 dark:text-red-300 leading-relaxed">
+                    {orderPaymentInfo.transaction?.rejectedReason ||
+                      'Payment could not be verified against bank records.'}
+                  </p>
+                )}
 
                 {orderPaymentInfo.transaction && (
                   <dl className="p-3 rounded-xl bg-stone-50 dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-1">
@@ -534,6 +569,14 @@ export const LiveTrackingView: React.FC<LiveTrackingViewProps> = ({
                         {orderPaymentInfo.transaction.paymentId}
                       </dd>
                     </div>
+                    {orderPaymentInfo.transaction.transactionReference && (
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-stone-500 dark:text-stone-400">UPI / UTR Ref</dt>
+                        <dd className="font-mono font-semibold text-stone-800 dark:text-stone-200 truncate">
+                          {orderPaymentInfo.transaction.transactionReference}
+                        </dd>
+                      </div>
+                    )}
                     {orderPaymentInfo.transaction.razorpayPaymentId && (
                       <div className="flex justify-between gap-2">
                         <dt className="text-stone-500 dark:text-stone-400">Razorpay Ref</dt>

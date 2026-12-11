@@ -3,16 +3,19 @@ import { getDatabase } from 'firebase-admin/database';
 import { getFirestore } from 'firebase-admin/firestore';
 import type {
   AuthoritativeProduct,
+  BankQrPaymentStoreAdapter,
   IdempotencyRecord,
+  PaymentAuditLogEntry,
   PaymentRecord,
   PaymentStatus,
-  PaymentStoreAdapter,
+  TxnRefClaimRecord,
+  UpiPaymentConfigRecord,
 } from './payments.js';
 
 export function createFirebasePaymentStore(
   app: App,
   firestoreDatabaseId: string
-): PaymentStoreAdapter {
+): BankQrPaymentStoreAdapter {
   const rtdb = getDatabase(app);
   const firestore = getFirestore(app, firestoreDatabaseId);
 
@@ -243,6 +246,20 @@ export function createFirebasePaymentStore(
           updatedAt: Date.now(),
         };
       });
+
+      // Keep existing Firestore order doc paymentStatus/paymentId in sync if present
+      try {
+        const fsOrderRef = firestore.doc(`orders/${params.orderId}`);
+        const fsOrderSnap = await fsOrderRef.get();
+        if (fsOrderSnap.exists) {
+          await fsOrderRef.update({
+            paymentStatus: params.paymentStatus,
+            paymentId: params.paymentId,
+          });
+        }
+      } catch {
+        // Non-fatal if order doc hasn't been created in Firestore yet
+      }
     },
 
     async claimWebhookEvent(eventKey: string): Promise<boolean> {
@@ -257,24 +274,116 @@ export function createFirebasePaymentStore(
       return result.committed;
     },
 
+    async getUpiPaymentConfig(): Promise<UpiPaymentConfigRecord | null> {
+      const snap = await rtdb.ref('paymentConfig/upiBank').get();
+      return snap.exists() ? (snap.val() as UpiPaymentConfigRecord) : null;
+    },
+
+    async saveUpiPaymentConfig(config: UpiPaymentConfigRecord): Promise<void> {
+      await rtdb.ref('paymentConfig/upiBank').set(config);
+    },
+
+    async getPaymentByTxnRef(normalizedTxnRef: string): Promise<PaymentRecord | null> {
+      const key = normalizedTxnRef.replace(/[^A-Z0-9]/g, '').toUpperCase();
+      if (!key) return null;
+      const idxSnap = await rtdb.ref(`paymentByTxnRef/${key}`).get();
+      if (idxSnap.exists()) {
+        const claim = idxSnap.val() as TxnRefClaimRecord;
+        if (claim?.paymentId) {
+          const rec = await this.getPayment(claim.paymentId);
+          if (rec) return rec;
+        }
+      }
+      const querySnap = await rtdb
+        .ref('payments')
+        .orderByChild('transactionReference')
+        .equalTo(key)
+        .limitToFirst(1)
+        .get();
+      if (!querySnap.exists()) return null;
+      const val = querySnap.val() as Record<string, PaymentRecord>;
+      return Object.values(val)[0] || null;
+    },
+
+    async claimTransactionReference(record: TxnRefClaimRecord): Promise<{
+      claimed: boolean;
+      existing?: TxnRefClaimRecord | null;
+    }> {
+      const key = record.transactionReference.replace(/[^A-Z0-9]/g, '').toUpperCase();
+      let conflict: TxnRefClaimRecord | null = null;
+      const res = await rtdb.ref(`paymentByTxnRef/${key}`).transaction((current) => {
+        if (current !== null && typeof current === 'object') {
+          const existing = current as TxnRefClaimRecord;
+          if (existing.paymentId === record.paymentId) {
+            return existing;
+          }
+          conflict = existing;
+          return;
+        }
+        return record;
+      });
+      if (!res.committed) {
+        if (!conflict) {
+          const fallback = await rtdb.ref(`paymentByTxnRef/${key}`).get();
+          conflict = fallback.exists() ? (fallback.val() as TxnRefClaimRecord) : null;
+        }
+        return { claimed: false, existing: conflict };
+      }
+      return {
+        claimed: true,
+        existing: res.snapshot.exists() ? (res.snapshot.val() as TxnRefClaimRecord) : record,
+      };
+    },
+
+    async listAllPayments(limit = 200): Promise<PaymentRecord[]> {
+      const snap = await rtdb.ref('payments').limitToLast(limit).get();
+      if (!snap.exists()) return [];
+      const val = snap.val() as Record<string, PaymentRecord>;
+      return Object.values(val).sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+    },
+
+    async listPaymentAuditLogs(limit = 200): Promise<PaymentAuditLogEntry[]> {
+      const snap = await rtdb.ref('paymentAuditLogs').limitToLast(limit).get();
+      if (!snap.exists()) return [];
+      const val = snap.val() as Record<string, PaymentAuditLogEntry>;
+      return Object.values(val).sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+    },
+
     async appendPaymentAuditLog(entry): Promise<void> {
-      const logId = `paylog_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-      const logEntry = {
+      const now = Date.now();
+      const logId = `paylog_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      const paymentAuditEntry: PaymentAuditLogEntry = {
+        id: logId,
+        event: entry.event,
+        actorUid: entry.actorUid,
+        actorEmail: entry.actorEmail || '',
+        outcome: entry.outcome,
+        detail: entry.detail,
+        paymentId: entry.paymentId || '',
+        orderId: entry.orderId || '',
+        createdAt: now,
+      };
+      const adminLogEntry = {
         id: logId,
         event: entry.event,
         actorUid: entry.actorUid,
         role: 'PAYMENT_SERVICE',
         outcome: entry.outcome,
         detail: entry.detail,
-        timestamp: Date.now(),
+        timestamp: now,
       };
       try {
-        await rtdb.ref(`adminLogs/${logId}`).set(logEntry);
+        await rtdb.ref(`paymentAuditLogs/${logId}`).set(paymentAuditEntry);
       } catch {
         // Non-fatal
       }
       try {
-        await firestore.doc(`adminLogs/${logId}`).set(logEntry);
+        await rtdb.ref(`adminLogs/${logId}`).set(adminLogEntry);
+      } catch {
+        // Non-fatal
+      }
+      try {
+        await firestore.doc(`adminLogs/${logId}`).set(adminLogEntry);
       } catch {
         // Non-fatal
       }

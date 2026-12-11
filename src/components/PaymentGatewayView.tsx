@@ -1,15 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import { doc, runTransaction, serverTimestamp } from 'firebase/firestore';
 import {
   AlertCircle,
   ArrowLeft,
   CheckCircle2,
+  Clock,
   CreditCard,
   Loader2,
   Lock,
   MapPin,
   Phone,
+  QrCode,
   RefreshCw,
   ShieldCheck,
   ShoppingBag,
@@ -19,22 +21,29 @@ import {
 import { DISPATCH_HUB } from '../data/catalog';
 import { db } from '../lib/firebase';
 import {
+  callCreateBankQrPaymentOrder,
   callCreatePaymentOrder,
   callGetPaymentStatus,
+  callGetPublicUpiConfig,
+  callSubmitUpiTransactionReference,
   callVerifyPayment,
   clearPendingCheckoutSession,
   formatPaymentStatusLabel,
   getPaymentStatusTone,
+  isPaymentSettled,
   loadPendingCheckoutSession,
   loadRazorpayCheckoutScript,
   savePendingCheckoutSession,
   type PendingCheckoutSession,
 } from '../lib/paymentClient';
+import { UpiQrCodeCard } from './UpiQrCodeCard';
 import type {
   CartItem,
   OrderRecord,
   PaymentMethod,
+  PaymentStatus,
   PaymentTransactionSummary,
+  PublicUpiPaymentConfig,
   SavedAddress,
 } from '../types/talbhi';
 
@@ -58,6 +67,8 @@ interface PaymentGatewayViewProps {
 type GatewayPhase =
   | 'review'
   | 'creating_order'
+  | 'qr_payment'
+  | 'under_review'
   | 'checkout_open'
   | 'verifying'
   | 'success'
@@ -81,7 +92,7 @@ export const PaymentGatewayView: React.FC<PaymentGatewayViewProps> = ({
   onBackToCatalog,
   onViewOrders,
 }) => {
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('upi_instant');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('upi_qr');
   const [phase, setPhase] = useState<GatewayPhase>('review');
   const [processing, setProcessing] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -90,13 +101,39 @@ export const PaymentGatewayView: React.FC<PaymentGatewayViewProps> = ({
   const [completedOrder, setCompletedOrder] = useState<OrderRecord | null>(null);
   const [pendingSession, setPendingSession] = useState<PendingCheckoutSession | null>(null);
   const [checkingStatus, setCheckingStatus] = useState(false);
+  const [upiConfig, setUpiConfig] = useState<PublicUpiPaymentConfig | null>(null);
+  const [loadingUpiConfig, setLoadingUpiConfig] = useState(false);
+  const [txnRefInput, setTxnRefInput] = useState('');
+  const [supportingNoteInput, setSupportingNoteInput] = useState('');
+  const [submittingRef, setSubmittingRef] = useState(false);
+  const autoQrInitKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!user?.uid) {
       setPendingSession(null);
+      setUpiConfig(null);
       return;
     }
     setPendingSession(loadPendingCheckoutSession(user.uid));
+    let cancelled = false;
+    setLoadingUpiConfig(true);
+    callGetPublicUpiConfig()
+      .then((cfg) => {
+        if (cancelled) return;
+        setUpiConfig(cfg);
+        if (!cfg.enabled) {
+          setPaymentMethod((prev) => (prev === 'upi_qr' ? 'upi_instant' : prev));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setUpiConfig(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingUpiConfig(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [user?.uid]);
 
   const totalCount = items.reduce((sum, item) => sum + item.quantity, 0);
@@ -110,7 +147,47 @@ export const PaymentGatewayView: React.FC<PaymentGatewayViewProps> = ({
     return item.quantity > available;
   });
 
-  const buildOrderDocPayload = (orderId: string) => {
+  // Automatically generate & show the verified Bank UPI QR when customer arrives at Payment Gateway
+  useEffect(() => {
+    if (
+      phase !== 'review' ||
+      paymentMethod !== 'upi_qr' ||
+      !upiConfig?.enabled ||
+      loadingUpiConfig ||
+      processing ||
+      !user ||
+      !activeAddress ||
+      items.length === 0 ||
+      hasStockConflict
+    ) {
+      return;
+    }
+    const cartSig = `${user.uid}:${total}:${items.map((i) => `${i.product.id}x${i.quantity}`).join(',')}`;
+    if (autoQrInitKeyRef.current === cartSig) return;
+    autoQrInitKeyRef.current = cartSig;
+
+    const matchingPendingOrderId =
+      pendingSession?.paymentMethod === 'upi_qr' && pendingSession.amountRupees === total
+        ? pendingSession.orderId
+        : undefined;
+    void handleStartPayment(matchingPendingOrderId);
+  }, [
+    phase,
+    paymentMethod,
+    upiConfig?.enabled,
+    loadingUpiConfig,
+    processing,
+    user?.uid,
+    activeAddress?.addressId,
+    items.length,
+    total,
+    hasStockConflict,
+  ]);
+
+  const buildOrderDocPayload = (
+    orderId: string,
+    paymentMeta?: { paymentStatus?: PaymentStatus; paymentId?: string }
+  ) => {
     if (!user || !activeAddress) return null;
     const deliveryPin = String(Math.floor(1000 + Math.random() * 9000));
 
@@ -170,6 +247,8 @@ export const PaymentGatewayView: React.FC<PaymentGatewayViewProps> = ({
       total,
       total_amount: total,
       paymentMethod,
+      ...(paymentMeta?.paymentStatus ? { paymentStatus: paymentMeta.paymentStatus } : {}),
+      ...(paymentMeta?.paymentId ? { paymentId: paymentMeta.paymentId } : {}),
       deliveryPin,
       status: 'confirmed' as const,
       progressPct: 10,
@@ -257,16 +336,39 @@ export const PaymentGatewayView: React.FC<PaymentGatewayViewProps> = ({
     try {
       const latest = await callGetPaymentStatus({ paymentId: pid, orderId: oid });
       setActiveTransaction(latest);
-      if (latest.status === 'PAID') {
+      if (isPaymentSettled(latest.status)) {
         if (user) clearPendingCheckoutSession(user.uid);
         setPendingSession(null);
-        const orderPayload = items.length > 0 ? buildOrderDocPayload(latest.orderId) : null;
+        const orderPayload =
+          items.length > 0
+            ? buildOrderDocPayload(latest.orderId, {
+                paymentStatus: latest.status,
+                paymentId: latest.paymentId,
+              })
+            : null;
         if (orderPayload) {
           await commitFirestoreOrder(orderPayload);
           onClearCart();
           setCompletedOrder(orderPayload);
         }
         setPhase('success');
+      } else if (latest.status === 'UNDER_REVIEW') {
+        if (user) clearPendingCheckoutSession(user.uid);
+        setPendingSession(null);
+        setPhase('under_review');
+      } else if (latest.status === 'REJECTED') {
+        if (user) clearPendingCheckoutSession(user.uid);
+        setPendingSession(null);
+        setErrorMessage(
+          latest.rejectedReason ||
+            'Payment submission was rejected during bank verification.'
+        );
+        setPhase('failed');
+      } else if (
+        latest.paymentMethod === 'upi_qr' &&
+        (latest.status === 'CREATED' || latest.status === 'PENDING')
+      ) {
+        setPhase('qr_payment');
       } else if (latest.status === 'FAILED') {
         setPhase('failed');
       } else if (latest.status === 'CANCELLED') {
@@ -283,6 +385,56 @@ export const PaymentGatewayView: React.FC<PaymentGatewayViewProps> = ({
     }
   };
 
+  const handleSubmitUpiReference = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !activeTransaction) return;
+    setErrorMessage(null);
+    setSubmittingRef(true);
+    try {
+      const res = await callSubmitUpiTransactionReference({
+        paymentId: activeTransaction.paymentId,
+        orderId: activeTransaction.orderId,
+        transactionReference: txnRefInput,
+        supportingNote: supportingNoteInput,
+      });
+      setActiveTransaction(res);
+
+      const orderPayload =
+        items.length > 0
+          ? buildOrderDocPayload(res.orderId, {
+              paymentStatus: res.status,
+              paymentId: res.paymentId,
+            })
+          : null;
+
+      if (res.status === 'VERIFIED') {
+        clearPendingCheckoutSession(user.uid);
+        setPendingSession(null);
+        if (orderPayload) {
+          await commitFirestoreOrder(orderPayload);
+          onClearCart();
+          setCompletedOrder(orderPayload);
+        }
+        setPhase('success');
+      } else {
+        clearPendingCheckoutSession(user.uid);
+        setPendingSession(null);
+        if (orderPayload) {
+          await commitFirestoreOrder(orderPayload);
+          onClearCart();
+          setCompletedOrder(orderPayload);
+        }
+        setPhase('under_review');
+      }
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Unable to submit transaction reference.'
+      );
+    } finally {
+      setSubmittingRef(false);
+    }
+  };
+
   const handleStartPayment = async (retryOrderId?: string) => {
     if (!user || !activeAddress || items.length === 0 || hasStockConflict) return;
     setErrorMessage(null);
@@ -292,6 +444,71 @@ export const PaymentGatewayView: React.FC<PaymentGatewayViewProps> = ({
     const orderDocPayload = buildOrderDocPayload(orderId);
     if (!orderDocPayload) {
       setProcessing(false);
+      return;
+    }
+
+    if (paymentMethod === 'upi_qr') {
+      try {
+        setPhase('creating_order');
+        const idempotencyKey =
+          pendingSession && pendingSession.orderId === orderId
+            ? pendingSession.idempotencyKey
+            : `upiqr_${orderId}_${Date.now().toString(36)}`;
+
+        const qrOrder = await callCreateBankQrPaymentOrder({
+          orderId,
+          idempotencyKey,
+          items: items.map((i) => ({ productId: i.product.id, quantity: i.quantity })),
+          expectedAmountRupees: total,
+          orderMetadata: {
+            customerName: orderDocPayload.customerName,
+            receiverPhone: orderDocPayload.receiverPhone,
+            deliveryAddress: orderDocPayload.deliveryAddress,
+            deliveryInstructions: orderDocPayload.deliveryInstructions,
+          },
+        });
+
+        setActiveTransaction(qrOrder);
+        if (isPaymentSettled(qrOrder.status)) {
+          clearPendingCheckoutSession(user.uid);
+          setPendingSession(null);
+          await commitFirestoreOrder(
+            buildOrderDocPayload(qrOrder.orderId, {
+              paymentStatus: qrOrder.status,
+              paymentId: qrOrder.paymentId,
+            })!
+          );
+          onClearCart();
+          setCompletedOrder(orderDocPayload);
+          setPhase('success');
+        } else if (qrOrder.status === 'UNDER_REVIEW') {
+          clearPendingCheckoutSession(user.uid);
+          setPendingSession(null);
+          setPhase('under_review');
+        } else {
+          const nextPending: PendingCheckoutSession = {
+            orderId: qrOrder.orderId,
+            paymentId: qrOrder.paymentId,
+            razorpayOrderId: '',
+            idempotencyKey,
+            amountRupees: qrOrder.amountRupees,
+            createdAt: Date.now(),
+            paymentMethod: 'upi_qr',
+          };
+          savePendingCheckoutSession(user.uid, nextPending);
+          setPendingSession(nextPending);
+          setPhase('qr_payment');
+        }
+      } catch (err) {
+        setPhase('review');
+        setErrorMessage(
+          err instanceof Error
+            ? err.message
+            : 'Unable to initialize Bank Account UPI QR payment.'
+        );
+      } finally {
+        setProcessing(false);
+      }
       return;
     }
 
@@ -506,7 +723,9 @@ export const PaymentGatewayView: React.FC<PaymentGatewayViewProps> = ({
           </button>
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/70 text-[11px] font-medium text-emerald-800 dark:text-emerald-300">
             <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Razorpay Secured Gateway</span>
+            <span>
+              {paymentMethod === 'upi_qr' ? 'Verified Bank UPI QR' : 'Razorpay Secured Gateway'}
+            </span>
           </span>
         </div>
 
@@ -526,10 +745,14 @@ export const PaymentGatewayView: React.FC<PaymentGatewayViewProps> = ({
           id="payment-gateway-heading"
           className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-stone-900 dark:text-stone-100"
         >
-          {phase === 'success' ? 'Payment Verified' : 'TALBHI Payment Gateway'}
+          {phase === 'success'
+            ? 'Payment Verified'
+            : phase === 'under_review'
+              ? 'Payment Submitted — Under Review'
+              : 'TALBHI Payment Gateway'}
         </h1>
         <p className="text-xs sm:text-sm text-stone-600 dark:text-stone-400 mt-1">
-          Amounts are verified server-side before Razorpay Checkout opens. No card details or UPI PINs are stored on TALBHI.
+          Amounts are verified server-side. UPI QR payments remain UNDER REVIEW until independently verified; no UPI PINs or bank passwords are ever stored.
         </p>
       </div>
 
@@ -538,7 +761,7 @@ export const PaymentGatewayView: React.FC<PaymentGatewayViewProps> = ({
         <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="space-y-1 text-xs">
             <p className="font-semibold text-amber-900 dark:text-amber-300">
-              Unfinished Razorpay Session ({pendingSession.orderId})
+              Unfinished Payment Session ({pendingSession.orderId})
             </p>
             <p className="text-stone-700 dark:text-stone-300">
               A payment attempt for ₹{pendingSession.amountRupees.toFixed(2)} is still pending confirmation. Check status before creating a new order.
@@ -580,18 +803,196 @@ export const PaymentGatewayView: React.FC<PaymentGatewayViewProps> = ({
               <Loader2 className="w-10 h-10 text-amber-700 dark:text-amber-400 animate-spin mx-auto" />
               <h2 className="font-display text-xl font-semibold text-stone-900 dark:text-stone-100">
                 {phase === 'creating_order'
-                  ? 'Creating Secure Razorpay Order'
+                  ? paymentMethod === 'upi_qr'
+                    ? 'Generating Verified Bank UPI QR'
+                    : 'Creating Secure Razorpay Order'
                   : phase === 'checkout_open'
                     ? 'Complete Payment in Razorpay Window'
                     : 'Verifying Payment Signature'}
               </h2>
               <p className="text-xs sm:text-sm text-stone-600 dark:text-stone-400 max-w-md mx-auto leading-relaxed">
                 {phase === 'creating_order'
-                  ? 'Validating authoritative prices on the backend and generating your Razorpay order ID...'
+                  ? paymentMethod === 'upi_qr'
+                    ? 'Calculating authoritative order total on the backend and preparing your scannable UPI QR...'
+                    : 'Validating authoritative prices on the backend and generating your Razorpay order ID...'
                   : phase === 'checkout_open'
                     ? 'Please finish authorizing the transaction in the Razorpay popup. Do not close this browser tab.'
                     : 'Confirming HMAC-SHA256 Razorpay payment signature on our backend before dispatching your order.'}
               </p>
+            </div>
+          )}
+
+          {phase === 'qr_payment' && activeTransaction && activeTransaction.beneficiary && (
+            <div className="space-y-4">
+              <UpiQrCodeCard
+                orderId={activeTransaction.orderId}
+                paymentId={activeTransaction.paymentId}
+                amountRupees={activeTransaction.amountRupees}
+                status={activeTransaction.status}
+                upiIntentUri={activeTransaction.upiIntentUri || ''}
+                beneficiary={activeTransaction.beneficiary}
+              />
+
+              <form
+                onSubmit={(e) => void handleSubmitUpiReference(e)}
+                className="bg-white dark:bg-[#1A1918] rounded-2xl border border-stone-200 dark:border-stone-800 p-4 sm:p-6 space-y-4"
+              >
+                <div className="space-y-1">
+                  <h2 className="font-display text-lg font-bold text-stone-900 dark:text-stone-100">
+                    Submit UPI Transaction Reference (UTR)
+                  </h2>
+                  <p className="text-xs text-stone-600 dark:text-stone-400 leading-relaxed">
+                    After completing the transfer in Google Pay, PhonePe, Paytm, or your banking app, enter the 12-digit UTR / UPI reference ID below.
+                  </p>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="upi-utr-input"
+                    className="block text-xs font-semibold text-stone-800 dark:text-stone-200"
+                  >
+                    UPI Transaction Reference / UTR Number *
+                  </label>
+                  <input
+                    id="upi-utr-input"
+                    type="text"
+                    required
+                    minLength={10}
+                    maxLength={35}
+                    value={txnRefInput}
+                    onChange={(e) => setTxnRefInput(e.target.value.toUpperCase())}
+                    placeholder="e.g. 432198765432 or HDFCUPI998811"
+                    className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl bg-stone-50 dark:bg-stone-900 border border-stone-300 dark:border-stone-700 text-sm font-mono text-stone-900 dark:text-stone-100 focus:outline-none focus:border-amber-700"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="upi-supporting-note"
+                    className="block text-xs font-medium text-stone-600 dark:text-stone-400"
+                  >
+                    Optional Payer Note / UPI App Name (Supporting info only — not verification proof)
+                  </label>
+                  <input
+                    id="upi-supporting-note"
+                    type="text"
+                    maxLength={300}
+                    value={supportingNoteInput}
+                    onChange={(e) => setSupportingNoteInput(e.target.value)}
+                    placeholder="e.g. Paid via Google Pay at 3:25 PM"
+                    className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-stone-50 dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-amber-700"
+                  />
+                </div>
+
+                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-900/60 text-xs text-amber-950 dark:text-amber-200 leading-relaxed">
+                  <strong>Verification Policy:</strong> Submitting a reference sets payment status to{' '}
+                  <span className="font-semibold">UNDER REVIEW</span>. It does not mark your order as paid until verified against bank records.
+                </div>
+
+                {errorMessage && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/60 text-xs text-red-700 dark:text-red-300 flex items-start gap-2"
+                  >
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                    <span>{errorMessage}</span>
+                  </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row gap-2.5">
+                  <button
+                    type="submit"
+                    disabled={submittingRef}
+                    className="flex-1 min-h-[48px] px-5 py-3 rounded-xl bg-stone-900 text-white hover:bg-stone-800 dark:bg-stone-100 dark:text-stone-950 dark:hover:bg-white disabled:opacity-50 text-sm font-semibold transition-colors"
+                  >
+                    {submittingRef
+                      ? 'Recording Reference...'
+                      : 'Submit Payment Reference for Verification'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submittingRef}
+                    onClick={() => {
+                      setPaymentMethod('upi_instant');
+                      setPhase('review');
+                      setErrorMessage(null);
+                    }}
+                    className="min-h-[48px] px-4 py-3 rounded-xl border border-stone-300 dark:border-stone-700 text-xs sm:text-sm font-medium text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800"
+                  >
+                    Use Razorpay Instead
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {phase === 'under_review' && activeTransaction && (
+            <div className="p-5 sm:p-6 rounded-2xl bg-amber-50/75 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/70 space-y-4">
+              <div className="flex items-start gap-3">
+                <Clock className="w-8 h-8 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div>
+                  <span
+                    className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${getPaymentStatusTone(
+                      activeTransaction.status
+                    )}`}
+                  >
+                    {formatPaymentStatusLabel(activeTransaction.status)}
+                  </span>
+                  <h2 className="font-display text-2xl font-bold text-stone-900 dark:text-stone-100 mt-1.5">
+                    Payment Reference Recorded · Verification Pending
+                  </h2>
+                  <p className="text-xs sm:text-sm text-stone-700 dark:text-stone-300 mt-1 leading-relaxed">
+                    Your UPI transaction reference has been logged and your order is queued for administrator bank reconciliation. Only <strong className="font-semibold">VERIFIED</strong> payments proceed to dispatch.
+                  </p>
+                </div>
+              </div>
+
+              <dl className="p-4 rounded-xl bg-white dark:bg-[#141413] border border-amber-200/80 dark:border-amber-900/50 space-y-2 text-xs sm:text-sm">
+                <div className="flex justify-between gap-2">
+                  <dt className="text-stone-500 dark:text-stone-400">Order ID</dt>
+                  <dd className="font-mono font-semibold text-stone-900 dark:text-stone-100">
+                    {activeTransaction.orderId}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-stone-500 dark:text-stone-400">Payment ID</dt>
+                  <dd className="font-mono text-stone-800 dark:text-stone-200 truncate">
+                    {activeTransaction.paymentId}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-stone-500 dark:text-stone-400">Submitted UTR / Ref</dt>
+                  <dd className="font-mono font-semibold text-stone-900 dark:text-stone-100">
+                    {activeTransaction.transactionReference}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-stone-500 dark:text-stone-400">Amount Payable</dt>
+                  <dd className="font-mono font-semibold text-stone-900 dark:text-stone-100 tabular-nums">
+                    ₹{activeTransaction.amountRupees.toFixed(2)} {activeTransaction.currency}
+                  </dd>
+                </div>
+              </dl>
+
+              <div className="flex flex-col sm:flex-row gap-2.5">
+                <button
+                  type="button"
+                  disabled={checkingStatus}
+                  onClick={() => void handleCheckPaymentStatus()}
+                  className="flex-1 min-h-[48px] px-5 py-3 rounded-xl bg-stone-900 text-white hover:bg-stone-800 dark:bg-stone-100 dark:text-stone-950 dark:hover:bg-white text-sm font-medium transition-colors"
+                >
+                  {checkingStatus ? 'Checking Status...' : 'Refresh Verification Status'}
+                </button>
+                {completedOrder && (
+                  <button
+                    type="button"
+                    onClick={() => onOrderCreated(completedOrder)}
+                    className="min-h-[48px] px-5 py-3 rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#1A1918] text-sm font-medium text-stone-800 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors"
+                  >
+                    Open Live Order Status
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -608,10 +1009,10 @@ export const PaymentGatewayView: React.FC<PaymentGatewayViewProps> = ({
                     {formatPaymentStatusLabel(activeTransaction.status)}
                   </span>
                   <h2 className="font-display text-2xl font-bold text-stone-900 dark:text-stone-100 mt-1.5">
-                    Payment Confirmed &amp; Order Dispatched
+                    Payment Verified &amp; Order Confirmed
                   </h2>
                   <p className="text-xs sm:text-sm text-stone-600 dark:text-stone-300 mt-1">
-                    Your Razorpay signature passed backend verification and your order is now active.
+                    Your payment passed backend verification and your express order is active.
                   </p>
                 </div>
               </div>
@@ -629,12 +1030,16 @@ export const PaymentGatewayView: React.FC<PaymentGatewayViewProps> = ({
                     {activeTransaction.paymentId}
                   </dd>
                 </div>
-                <div className="flex justify-between gap-2">
-                  <dt className="text-stone-500 dark:text-stone-400">Razorpay Payment ID</dt>
-                  <dd className="font-mono text-stone-800 dark:text-stone-200 truncate">
-                    {activeTransaction.razorpayPaymentId || 'Recorded'}
-                  </dd>
-                </div>
+                {(activeTransaction.transactionReference || activeTransaction.razorpayPaymentId) && (
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-stone-500 dark:text-stone-400">
+                      {activeTransaction.transactionReference ? 'Verified UTR / Ref' : 'Razorpay Payment ID'}
+                    </dt>
+                    <dd className="font-mono text-stone-800 dark:text-stone-200 truncate">
+                      {activeTransaction.transactionReference || activeTransaction.razorpayPaymentId}
+                    </dd>
+                  </div>
+                )}
                 <div className="flex justify-between gap-2">
                   <dt className="text-stone-500 dark:text-stone-400">Amount Paid</dt>
                   <dd className="font-mono font-semibold text-stone-900 dark:text-stone-100 tabular-nums">
@@ -863,6 +1268,46 @@ export const PaymentGatewayView: React.FC<PaymentGatewayViewProps> = ({
                 <div className="space-y-2.5">
                   <button
                     type="button"
+                    aria-pressed={paymentMethod === 'upi_qr'}
+                    onClick={() => setPaymentMethod('upi_qr')}
+                    className={`w-full p-3.5 rounded-xl border text-left transition-colors flex items-start gap-3 ${
+                      paymentMethod === 'upi_qr'
+                        ? 'border-stone-900 dark:border-stone-100 bg-stone-50 dark:bg-stone-900'
+                        : 'border-stone-200 dark:border-stone-800 hover:bg-stone-50/70 dark:hover:bg-stone-900/50'
+                    }`}
+                  >
+                    <QrCode className="w-5 h-5 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="text-sm font-semibold text-stone-900 dark:text-stone-100">
+                          Bank Account UPI QR Transfer
+                        </span>
+                        <span
+                          className={`text-[11px] font-medium px-2 py-0.5 rounded-full border ${
+                            loadingUpiConfig
+                              ? 'bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-300 border-stone-200 dark:border-stone-700'
+                              : upiConfig?.enabled
+                                ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                                : 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                          }`}
+                        >
+                          {loadingUpiConfig
+                            ? 'Checking...'
+                            : upiConfig?.enabled
+                              ? 'Direct Bank UPI'
+                              : 'Setup Pending'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-stone-600 dark:text-stone-400 mt-0.5">
+                        {upiConfig?.enabled
+                          ? `Scan scannable QR & pay ${upiConfig.beneficiaryName} (${upiConfig.upiId}), then submit your UTR reference.`
+                          : 'Administrator must configure merchant UPI ID & bank details before accepting Bank QR transfers.'}
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
                     aria-pressed={paymentMethod === 'upi_instant'}
                     onClick={() => setPaymentMethod('upi_instant')}
                     className={`w-full p-3.5 rounded-xl border text-left transition-colors flex items-start gap-3 ${
@@ -873,14 +1318,9 @@ export const PaymentGatewayView: React.FC<PaymentGatewayViewProps> = ({
                   >
                     <Smartphone className="w-5 h-5 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
                     <div className="flex-1 min-w-0">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-sm font-semibold text-stone-900 dark:text-stone-100">
-                          UPI Instant · Razorpay
-                        </span>
-                        <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                          Recommended
-                        </span>
-                      </div>
+                      <span className="text-sm font-semibold text-stone-900 dark:text-stone-100">
+                        UPI Instant · Razorpay
+                      </span>
                       <p className="text-xs text-stone-600 dark:text-stone-400 mt-0.5">
                         Pay via Google Pay, PhonePe, Paytm, or any UPI app inside Razorpay Checkout.
                       </p>
@@ -1002,17 +1442,26 @@ export const PaymentGatewayView: React.FC<PaymentGatewayViewProps> = ({
               ) : (
                 <button
                   type="button"
-                  disabled={processing || hasStockConflict || items.length === 0}
+                  disabled={
+                    processing ||
+                    hasStockConflict ||
+                    items.length === 0 ||
+                    (paymentMethod === 'upi_qr' && !upiConfig?.enabled)
+                  }
                   onClick={() => void handleStartPayment()}
                   className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-stone-900 text-white hover:bg-stone-800 dark:bg-stone-100 dark:text-stone-950 dark:hover:bg-white disabled:opacity-50 text-sm font-semibold transition-colors tabular-nums flex items-center justify-center gap-2"
                 >
                   <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>
                     {processing
-                      ? 'Connecting to Gateway...'
+                      ? 'Preparing Gateway...'
                       : hasStockConflict
                         ? 'Adjust Out-of-Stock Quantities in Bag'
-                        : `Pay Now · ₹${total.toFixed(2)}`}
+                        : paymentMethod === 'upi_qr'
+                          ? upiConfig?.enabled
+                            ? `Show UPI QR & Pay · ₹${total.toFixed(2)}`
+                            : 'Bank UPI QR Not Configured Yet'
+                          : `Pay Now · ₹${total.toFixed(2)}`}
                   </span>
                 </button>
               )}

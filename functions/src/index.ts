@@ -9,10 +9,17 @@ import { createFirebasePaymentStore } from './firebasePaymentStore.js';
 import {
   PaymentServiceError,
   createHttpRazorpayClient,
+  handleAdminListPaymentsAndLogs,
+  handleAdminRefundBankQrPayment,
+  handleAdminVerifyBankQrPayment,
+  handleCreateBankQrPaymentOrder,
   handleCreatePaymentOrder,
   handleGetPaymentStatus,
+  handleGetPublicUpiConfig,
   handleInitiateRefund,
   handleRazorpayWebhook,
+  handleSaveUpiPaymentConfig,
+  handleSubmitUpiTransactionReference,
   handleVerifyPayment,
 } from './payments.js';
 
@@ -407,3 +414,130 @@ export const razorpayWebhook = onRequest(
     }
   }
 );
+
+export const getPublicUpiConfig = onCall(async (request) => {
+  const caller = assertVerifiedCaller(request);
+  try {
+    const store = createFirebasePaymentStore(app, FIRESTORE_DB_ID);
+    return await handleGetPublicUpiConfig({
+      caller: {
+        uid: caller.uid,
+        emailVerified: caller.token.email_verified === true,
+      },
+      store,
+    });
+  } catch (err) {
+    throw mapPaymentErrorToHttpsError(err);
+  }
+});
+
+export const saveUpiPaymentConfig = onCall(async (request) => {
+  const caller = assertAdminCaller(request);
+  try {
+    const store = createFirebasePaymentStore(app, FIRESTORE_DB_ID);
+    return await handleSaveUpiPaymentConfig({
+      caller: {
+        uid: caller.uid,
+        email: String(caller.token.email || ''),
+        emailVerified: caller.token.email_verified === true,
+        isAdmin: hasAdminAccess(caller.token),
+      },
+      input: (request.data || {}) as Record<string, unknown>,
+      store,
+    });
+  } catch (err) {
+    throw mapPaymentErrorToHttpsError(err);
+  }
+});
+
+export const createBankQrPaymentOrder = onCall(async (request) => {
+  const caller = assertVerifiedCaller(request);
+  try {
+    const store = createFirebasePaymentStore(app, FIRESTORE_DB_ID);
+    return await handleCreateBankQrPaymentOrder({
+      caller: {
+        uid: caller.uid,
+        email: String(caller.token.email || ''),
+        name: String(caller.token.name || ''),
+        emailVerified: caller.token.email_verified === true,
+      },
+      input: (request.data || {}) as Record<string, unknown>,
+      store,
+    });
+  } catch (err) {
+    throw mapPaymentErrorToHttpsError(err);
+  }
+});
+
+export const submitUpiTransactionReference = onCall(async (request) => {
+  const caller = assertVerifiedCaller(request);
+  try {
+    const store = createFirebasePaymentStore(app, FIRESTORE_DB_ID);
+    return await handleSubmitUpiTransactionReference({
+      caller: {
+        uid: caller.uid,
+        email: String(caller.token.email || ''),
+        emailVerified: caller.token.email_verified === true,
+      },
+      input: (request.data || {}) as Record<string, unknown>,
+      store,
+    });
+  } catch (err) {
+    throw mapPaymentErrorToHttpsError(err);
+  }
+});
+
+export const adminVerifyBankQrPayment = onCall(async (request) => {
+  const caller = assertAdminCaller(request);
+  try {
+    const store = createFirebasePaymentStore(app, FIRESTORE_DB_ID);
+    return await handleAdminVerifyBankQrPayment({
+      caller: {
+        uid: caller.uid,
+        email: String(caller.token.email || ''),
+        emailVerified: caller.token.email_verified === true,
+        isAdmin: hasAdminAccess(caller.token),
+      },
+      input: (request.data || {}) as Record<string, unknown>,
+      store,
+    });
+  } catch (err) {
+    throw mapPaymentErrorToHttpsError(err);
+  }
+});
+
+export const adminRefundBankQrPayment = onCall(async (request) => {
+  const caller = assertAdminCaller(request);
+  try {
+    const store = createFirebasePaymentStore(app, FIRESTORE_DB_ID);
+    return await handleAdminRefundBankQrPayment({
+      caller: {
+        uid: caller.uid,
+        email: String(caller.token.email || ''),
+        emailVerified: caller.token.email_verified === true,
+        isAdmin: hasAdminAccess(caller.token),
+      },
+      input: (request.data || {}) as Record<string, unknown>,
+      store,
+    });
+  } catch (err) {
+    throw mapPaymentErrorToHttpsError(err);
+  }
+});
+
+export const adminListPaymentsAndLogs = onCall(async (request) => {
+  const caller = assertAdminCaller(request);
+  try {
+    const store = createFirebasePaymentStore(app, FIRESTORE_DB_ID);
+    return await handleAdminListPaymentsAndLogs({
+      caller: {
+        uid: caller.uid,
+        emailVerified: caller.token.email_verified === true,
+        isAdmin: hasAdminAccess(caller.token),
+      },
+      store,
+    });
+  } catch (err) {
+    throw mapPaymentErrorToHttpsError(err);
+  }
+});

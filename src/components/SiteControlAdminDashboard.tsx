@@ -46,6 +46,7 @@ interface SiteControlAdminDashboardProps {
   products: Product[];
   allOrders: OrderRecord[];
   messagingConfig: SiteMessagingConfig;
+  onCatalogUpdated?: () => void;
   onOpenOperationsConsole: () => void;
   onPreviewStorefront: () => void;
 }
@@ -107,6 +108,7 @@ export const SiteControlAdminDashboard: React.FC<SiteControlAdminDashboardProps>
   products,
   allOrders,
   messagingConfig,
+  onCatalogUpdated,
   onOpenOperationsConsole,
   onPreviewStorefront,
 }) => {
@@ -241,6 +243,7 @@ export const SiteControlAdminDashboard: React.FC<SiteControlAdminDashboardProps>
         ...product,
         isActive: nextActive,
       });
+      onCatalogUpdated?.();
       setFeedback({
         type: 'ok',
         text: `${product.name} is now ${nextActive ? 'visible on storefront' : 'hidden from storefront'}.`,
@@ -262,6 +265,7 @@ export const SiteControlAdminDashboard: React.FC<SiteControlAdminDashboardProps>
     setSavingProduct(true);
     try {
       await saveCatalogProduct(editingProduct);
+      onCatalogUpdated?.();
       setFeedback({
         type: 'ok',
         text: `Saved "${editingProduct.name}" to live storefront catalog.`,
@@ -286,13 +290,15 @@ export const SiteControlAdminDashboard: React.FC<SiteControlAdminDashboardProps>
       if (BUILTIN_IDS.has(product.id)) {
         const base = TALBHI_CATALOG.find((item) => item.id === product.id);
         if (base) {
-          await updateProductStockOnly(base.id, base.stockCount);
+          await updateProductStockOnly(base.id, base.stockCount).catch(() => {});
         }
+        onCatalogUpdated?.();
         setFeedback({
           type: 'ok',
           text: `Restored "${product.name}" to default catalog specifications.`,
         });
       } else {
+        onCatalogUpdated?.();
         setFeedback({
           type: 'ok',
           text: `Removed custom product "${product.name}" from catalog.`,

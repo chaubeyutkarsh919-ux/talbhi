@@ -104,22 +104,60 @@ export type OrderStatus =
   | 'en_route'
   | 'arriving';
 
-export type PaymentMethod = 'card' | 'upi_instant';
+export type PaymentMethod = 'card' | 'upi_instant' | 'upi_qr';
 
 export type PaymentStatus =
   | 'CREATED'
   | 'PENDING'
+  | 'UNDER_REVIEW'
+  | 'VERIFIED'
+  | 'REJECTED'
   | 'PAID'
   | 'FAILED'
   | 'CANCELLED'
   | 'REFUND_PENDING'
   | 'REFUNDED';
 
+export interface PublicUpiPaymentConfig {
+  configId: 'upiBank';
+  enabled: boolean;
+  beneficiaryName: string;
+  upiId: string;
+  bankName: string;
+  accountNumberMasked: string;
+  ifscCode: string;
+  customQrImageUrl: string;
+  instructions: string;
+  verificationMode: 'manual_admin_reconciliation' | 'bank_api';
+  updatedAt?: number;
+  updatedByEmail?: string;
+}
+
+export interface UpiBeneficiarySnapshot {
+  beneficiaryName: string;
+  upiId: string;
+  bankName: string;
+  accountNumberMasked: string;
+  ifscCode: string;
+  customQrImageUrl?: string;
+  instructions?: string;
+}
+
 export interface PaymentTransactionSummary {
   paymentId: string;
   orderId: string;
+  customerUid?: string;
+  paymentMethod?: PaymentMethod;
   razorpayOrderId: string;
   razorpayPaymentId: string;
+  transactionReference?: string;
+  upiIntentUri?: string;
+  beneficiary?: UpiBeneficiarySnapshot | null;
+  verificationMethod?: 'manual_admin_reconciliation' | 'razorpay_hmac_webhook' | 'bank_api';
+  supportingNote?: string | null;
+  reconciliationNotes?: string | null;
+  rejectedReason?: string | null;
+  verifiedBy?: string | null;
   amount: number;
   amountRupees: number;
   subtotal: number;
@@ -131,8 +169,22 @@ export interface PaymentTransactionSummary {
   failureReason?: string | null;
   createdAt: number;
   updatedAt: number;
+  submittedAt?: number | null;
   verifiedAt?: number | null;
+  rejectedAt?: number | null;
   refundedAt?: number | null;
+}
+
+export interface PaymentAuditLogEntry {
+  id: string;
+  event: string;
+  actorUid: string;
+  actorEmail?: string;
+  outcome: 'SUCCESS' | 'DENIED';
+  detail: string;
+  paymentId?: string;
+  orderId?: string;
+  createdAt: number;
 }
 
 export interface OrderLineItem {
